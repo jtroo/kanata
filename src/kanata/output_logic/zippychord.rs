@@ -376,7 +376,9 @@ impl ZchState {
                         kb.press_key(OsCode::KEY_BACKSPACE)?;
                         kb.release_key(OsCode::KEY_BACKSPACE)?;
                     }
-                    self.zchd.zchd_characters_to_delete_on_next_activation = 0;
+                    // The kept prefix is still on screen, so the next activation must delete it.
+                    self.zchd.zchd_characters_to_delete_on_next_activation =
+                        common_prefix_len_from_past_activation;
                     self.zchd.zchd_prior_activation_output_count =
                         ZchOutput::display_len(&a.zch_output);
                 } else {
@@ -486,6 +488,11 @@ impl ZchState {
                     self.zchd.zchd_prior_activation_output_count += 1;
                     self.zchd.zchd_characters_to_delete_on_next_activation += 1;
 
+                    // Release the eagerly typed participating space first: the OS coalesces a
+                    // second Space press while one is held, which would drop the smart space.
+                    if self.zchd.zchd_input_keys.zchik_contains(OsCode::KEY_SPACE) {
+                        kb.release_key(OsCode::KEY_SPACE)?;
+                    }
                     kb.press_key(OsCode::KEY_SPACE)?;
                     kb.release_key(OsCode::KEY_SPACE)?;
                 }
