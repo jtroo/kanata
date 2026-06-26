@@ -111,7 +111,7 @@ struct ZchDynamicState {
 }
 
 impl ZchDynamicState {
-    fn zchd_tick(&mut self, is_caps_word_active: bool) {
+    fn zchd_tick(&mut self, is_caps_word_active: bool, layout_pending: bool) {
         const TICKS_UNTIL_FORCE_STATE_RESET: u16 = 10000;
         self.zchd_ticks_since_state_change += 1;
         self.zchd_is_caps_word_active = is_caps_word_active;
@@ -127,7 +127,9 @@ impl ZchDynamicState {
             ZchEnabledState::Enabled => {
                 // Only run disable-check logic if ticks is already greater than zero, because zero
                 // means deadline has never been triggered by any press.
-                if self.zchd_ticks_until_disable > 0 {
+                // Freeze the deadline while the layout defers output: it measures how fast the user
+                // pressed the chord, not how long a tap-hold delayed a key.
+                if !layout_pending && self.zchd_ticks_until_disable > 0 {
                     self.zchd_ticks_until_disable = self.zchd_ticks_until_disable.saturating_sub(1);
                     if self.zchd_ticks_until_disable == 0 {
                         log::debug!("zippy enable->disable");
@@ -562,8 +564,8 @@ impl ZchState {
     }
 
     /// Tick the zch output state.
-    pub(crate) fn zch_tick(&mut self, is_caps_word_active: bool) {
-        self.zchd.zchd_tick(is_caps_word_active);
+    pub(crate) fn zch_tick(&mut self, is_caps_word_active: bool, layout_pending: bool) {
+        self.zchd.zchd_tick(is_caps_word_active, layout_pending);
     }
 
     /// Returns true if zch state has no further processing so the idling optimization can

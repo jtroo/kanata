@@ -881,8 +881,7 @@ static ZIPPY_LEADING_SPACE_CONTENT: &str = "\n a\ta\n das\tdass\ndas\tdas\n";
 static ZIPPY_CFG_DEADLINE50: &str =
     "(defsrc lalt)(deflayer base (caps-word 2000))(defzippy file on-first-press-chord-deadline 50)";
 
-// A tap-hold space delays its output, so the chord result depends on press order.
-// Pins the current output of both orders.
+// Both press orders of a chord with a tap-hold space must give the same output.
 #[test]
 fn sim_zippy_taphold_chord_press_order_dependent() {
     static CFG: &str = "(defsrc spc n)\
@@ -892,25 +891,22 @@ fn sim_zippy_taphold_chord_press_order_dependent() {
          idle-reactivate-time 100 smart-space full)";
     static CONTENT: &str = "\n n\tno\n";
 
-    // n first: the chord deadline expires before the space tap-hold resolves.
-    let n_first =
-        simulate_with_zippy_file_content(CFG, "d:n t:5 d:spc t:10 u:n t:5 u:spc t:300", CONTENT)
-            .to_ascii();
-    assert_eq!(
-        "dn:N t:20ms dn:Space t:6ms up:N t:1ms up:Space", n_first,
-        "n-first: tap-hold space resolves after the chord deadline -> chord lost (BUG: should be \"no \")"
+    let n_first = overlap_net_text(
+        &simulate_with_zippy_file_content(CFG, "d:n t:5 d:spc t:10 u:n t:5 u:spc t:300", CONTENT)
+            .to_ascii(),
+    );
+    let space_first = overlap_net_text(
+        &simulate_with_zippy_file_content(CFG, "d:spc t:5 d:n t:10 u:spc t:5 u:n t:300", CONTENT)
+            .to_ascii(),
     );
 
-    // space first: no deadline runs while the tap-hold is pending, so the chord fires.
-    let space_first =
-        simulate_with_zippy_file_content(CFG, "d:spc t:5 d:n t:10 u:spc t:5 u:n t:300", CONTENT)
-            .to_ascii();
     assert_eq!(
-        "t:15ms dn:Space t:6ms dn:BSpace up:BSpace up:N dn:N dn:O up:O up:Space dn:Space up:Space \
-         t:1ms up:Space t:1ms up:N",
-        space_first,
-        "space-first: chord fires correctly -> \"no \" (eager participating space `up:Space` \
-         released before the smart-space tap, so the two Space-downs don't coalesce on a real OS)"
+        n_first, space_first,
+        "press order changed the chord output (a chord is a set): n-first={n_first:?} space-first={space_first:?}"
+    );
+    assert_eq!(
+        "no ", n_first,
+        "both press orders must expand the \" n\"->\"no\" chord with a smart trailing space"
     );
 }
 
