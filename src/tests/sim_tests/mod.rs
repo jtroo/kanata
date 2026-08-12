@@ -166,10 +166,7 @@ fn simulate_with_file_content<S: AsRef<str>>(
     file_content: FxHashMap<String, String>,
 ) -> String {
     init_log();
-    let _lk = match CFG_PARSE_LOCK.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let _lk = cfg_parse_guard();
     let mut k = Kanata::new_from_str(cfg.as_ref(), file_content).expect("failed to parse cfg");
     for pair in sim.as_ref().split_whitespace() {
         match pair.split_once(':') {
