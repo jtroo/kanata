@@ -64,6 +64,9 @@ mod windows {
             "#,
             version
         );
+        // `./target` may not exist, e.g. when CARGO_TARGET_DIR redirects
+        // build output elsewhere; File::create does not create parent dirs.
+        std::fs::create_dir_all("./target")?;
         let mut manifest_f = File::create(manifest_path)?;
         write!(manifest_f, "{manifest_str}")?;
         embed_resource::compile("./src/kanata.exe.manifest.rc", embed_resource::NONE);
