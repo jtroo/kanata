@@ -3786,7 +3786,7 @@ the override will activate.
 (defoverridesv2
   ;; lctl+a will become lalt+9
   ;; except when lsft is held or other-layer is active.
-  (lctl a) (lalt 9) (lsft) (other-layer))
+  (lctl a) (lalt 9) (lsft) (other-layer)
 
   ;; lctl+b will always become lalt+0
   (lctl b) (lalt 0) () ()
@@ -6573,7 +6573,7 @@ For an example, `O-(a b c)` is equivalent to `O-(c b a)`.
 .Example:
 [source]
 ----
-(defvirtualkey hello (macro h (unshift e l) 5 (unshift l o)))
+(defvirtualkeys hello (macro h (unshift e l) 5 (unshift l o)))
 (defseq hello (O-(h l o)))
 ----
 
