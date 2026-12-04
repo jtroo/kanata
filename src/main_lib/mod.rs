@@ -17,17 +17,18 @@ pub(crate) fn list_devices_macos() {
 
     let print_header = || {
         println!(
-            "{:<20} {:<10} {:<10} product_key",
-            "hash", "vendor_id", "product_id"
+            "{:<20} {:<10} {:<10} {:<12} product_key",
+            "hash", "vendor_id", "product_id", "vid:pid"
         );
     };
 
     let print_line = || {
         println!(
-            "{}   {}   {}   {}",
+            "{}   {}   {}   {}   {}",
             "-".repeat(18),
             "-".repeat(8),
             "-".repeat(8),
+            "-".repeat(10),
             "-".repeat(50)
         );
     };
@@ -35,7 +36,11 @@ pub(crate) fn list_devices_macos() {
     print_header();
     print_line();
     for kb in kb_list.iter() {
-        println!("{}", kb);
+        let vid_pid = format!("{:04X}:{:04X}", kb.vendor_id, kb.product_id);
+        println!(
+            "0x{:<18X} {:<10} {:<10} {vid_pid:<12} {}",
+            kb.hash, kb.vendor_id, kb.product_id, kb.product_key
+        );
     }
     print_line();
 

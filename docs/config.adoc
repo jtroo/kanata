@@ -4319,6 +4319,10 @@ Use `kanata --list` to see device hashes.
 | Matches devices with the given USB product ID. Valid values: decimal 0-65535, or hex `0x0-0xFFFF`.
 |===
 
+On macOS, `kanata --list` shows both IDs in the `vid:pid` column.
+For example, use `(vendor_id 0x05AC)` and `(product_id 0x0267)`
+for a device listed as `05AC:0267`.
+
 **Description**
 
 `definputdevices` is useful when you have multiple keyboards with different
