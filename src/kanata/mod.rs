@@ -3121,11 +3121,12 @@ pub fn clean_state(kanata: &Arc<Mutex<Kanata>>, tick: u128) -> Result<()> {
     // rather than from the OS hook — so the sweep below cannot reach a control
     // a pad is holding. Release those from the engine that does know.
     {
-        let mut edges = Vec::new();
+        let k = &mut *k;
+        k.gamepad_triggered_edges.clear();
         if let Some(gamepad) = &mut k.gamepad {
-            gamepad.release_all(&mut edges);
+            gamepad.release_all(&mut k.gamepad_triggered_edges);
         }
-        k.apply_gamepad_edges(&edges)?;
+        k.apply_gamepad_edges()?;
     }
     k.tick_ms(tick, &None)?;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
