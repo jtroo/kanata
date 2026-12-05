@@ -16,7 +16,7 @@ pub trait Debounce: Send + Sync {
     fn process_event(&mut self, event: KeyEvent, out: &mut Vec<KeyEvent>, now: Instant) -> bool;
 
     /// Optional tick function to process delayed events (deadlines), appending those that are
-    /// due to `out`. Returns whether there are pending events.
+    /// due to `out` in deadline order. Returns whether there are pending events.
     fn tick(&mut self, _out: &mut Vec<KeyEvent>, _now: Instant) -> bool {
         false // Default implementation: no pending events
     }

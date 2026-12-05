@@ -78,6 +78,9 @@ impl Debounce for SymDeferPk {
     }
 
     fn tick(&mut self, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
+        // A restarted wait keeps its place in the Vec, so sort by deadline to emit
+        // overdue events in the order they settled, even if this tick runs late.
+        self.pending_events.sort_by_key(|(_, deadline)| *deadline);
         // Process any events whose debounce duration has passed
         let sent_values = &mut self.sent_values;
         self.pending_events.retain(|(event, deadline)| {

@@ -220,4 +220,39 @@ mod tests {
         algorithm.tick(&mut out, now);
         assert_eq!(drain(&mut out), vec![], "the key never stopped being held");
     }
+
+    /// Events that settle in one order are sent in that order, also when a late tick
+    /// finds both overdue. A restarted wait must not keep its old place in line.
+    #[test]
+    fn late_tick_keeps_settle_order() {
+        let trace = |ticks: &[u64]| {
+            let start = Instant::now();
+            let at = |ms| start + Duration::from_millis(ms);
+            let mut out = Vec::new();
+            let mut algorithm = create_debounce_algorithm(DebounceAlgorithm::SymDeferPk, 20);
+            for (ms, key, value) in [
+                (0, OsCode::KEY_LEFTSHIFT, KeyValue::Press),
+                (5, OsCode::KEY_A, KeyValue::Press),
+                (6, OsCode::KEY_LEFTSHIFT, KeyValue::Release),
+                (7, OsCode::KEY_LEFTSHIFT, KeyValue::Press),
+            ] {
+                algorithm.process_event(KeyEvent::new(key, value), &mut out, at(ms));
+            }
+            // A settles at 25 ms, Shift at 27 ms.
+            for &ms in ticks {
+                algorithm.tick(&mut out, at(ms));
+            }
+            drain(&mut out)
+        };
+
+        let on_time = trace(&[25, 27]);
+        assert_eq!(
+            on_time,
+            vec![
+                (OsCode::KEY_A, KeyValue::Press),
+                (OsCode::KEY_LEFTSHIFT, KeyValue::Press)
+            ]
+        );
+        assert_eq!(trace(&[30]), on_time, "a late tick changed the order");
+    }
 }

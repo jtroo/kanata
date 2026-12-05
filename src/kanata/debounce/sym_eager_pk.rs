@@ -78,6 +78,9 @@ impl Debounce for SymEagerPk {
 
     fn tick(&mut self, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         let debounce_duration = self.debounce_duration;
+        // A renewed lockout keeps its place in the Vec, so sort by end time to emit
+        // overdue changes in the order their lockouts ended, even if this tick runs late.
+        self.lockouts.sort_by_key(|lockout| lockout.until);
         self.lockouts.retain_mut(|lockout| {
             if now < lockout.until {
                 return true;
