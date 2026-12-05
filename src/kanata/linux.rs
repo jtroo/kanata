@@ -286,8 +286,8 @@ fn run_debouncer(
         algorithm.name(),
         algorithm.debounce_time()
     );
-    // The algorithms emit into a channel, which is drained after every call.
-    let (out_tx, out_rx) = std::sync::mpsc::sync_channel(100);
+    // The algorithms append the events they let through, which are forwarded after every call.
+    let mut out = Vec::new();
     let mut last_tick = Instant::now();
     let mut ms_remainder_in_ns = 0;
     let mut has_pending_deadlines = false;
@@ -301,14 +301,14 @@ fn run_debouncer(
             last_tick = tick_result.last_tick;
 
             if tick_result.ms_elapsed >= 1 {
-                has_pending_deadlines = algorithm.tick(&out_tx, now);
+                has_pending_deadlines = algorithm.tick(&mut out, now);
             }
 
             // Non-blocking check for new events
             match rx.try_recv() {
                 Ok(kev) => {
                     log::debug!("Received event: {:?}", kev);
-                    has_pending_deadlines = algorithm.process_event(kev, &out_tx, Instant::now());
+                    has_pending_deadlines = algorithm.process_event(kev, &mut out, Instant::now());
                 }
                 Err(TryRecvError::Empty) => {
                     // No events available, wait a small duration to prevent busy looping
@@ -321,13 +321,13 @@ fn run_debouncer(
             match rx.recv() {
                 Ok(kev) => {
                     log::debug!("Received event: {:?}", kev);
-                    has_pending_deadlines = algorithm.process_event(kev, &out_tx, Instant::now());
+                    has_pending_deadlines = algorithm.process_event(kev, &mut out, Instant::now());
                 }
                 Err(_) => return Ok(()),
             }
         }
 
-        for kev in out_rx.try_iter() {
+        for kev in out.drain(..) {
             forward(kev)?;
         }
     }
@@ -372,5 +372,31 @@ mod debouncer_tests {
                 (OsCode::KEY_A, KeyValue::Release)
             ]
         );
+    }
+
+    /// More deferred events than any channel capacity can come due in one tick; all of
+    /// them are forwarded, in order.
+    #[test]
+    fn large_burst_of_due_events_is_forwarded() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(100);
+        let (out_tx, out_rx) = std::sync::mpsc::channel();
+        let algorithm = create_debounce_algorithm(DebounceAlgorithm::SymDeferPk, 20);
+        let handle = std::thread::spawn(move || {
+            run_debouncer(algorithm, rx, |kev| {
+                out_tx.send(kev.code).unwrap();
+                Ok(())
+            })
+        });
+
+        let keys: Vec<_> = (1..=300).filter_map(OsCode::from_u16).take(150).collect();
+        assert_eq!(keys.len(), 150);
+        for &key in &keys {
+            tx.send(KeyEvent::new(key, KeyValue::Press)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        drop(tx);
+        handle.join().unwrap().unwrap();
+
+        assert_eq!(out_rx.try_iter().collect::<Vec<_>>(), keys);
     }
 }

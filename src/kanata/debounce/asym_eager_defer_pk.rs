@@ -2,9 +2,8 @@ use kanata_parser::cfg::debounce_algorithm::DebounceAlgorithm;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::kanata::debounce::debounce::{Debounce, try_send_panic};
+use crate::kanata::debounce::debounce::Debounce;
 use crate::kanata::{KeyEvent, KeyValue, OsCode};
-use std::sync::mpsc::SyncSender as Sender;
 
 /// Implementation of the asym_eager_defer_pk algorithm
 /// See: https://github.com/qmk/qmk_firmware/blob/6ef97172889ccd5db376b2a9f8825489e24fdac4/docs/feature_debounce_type.md
@@ -33,12 +32,7 @@ impl Debounce for AsymEagerDeferPk {
         self.debounce_duration.as_millis() as u16
     }
 
-    fn process_event(
-        &mut self,
-        event: KeyEvent,
-        process_tx: &Sender<KeyEvent>,
-        now: Instant,
-    ) -> bool {
+    fn process_event(&mut self, event: KeyEvent, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         let oscode = event.code;
 
         match event.value {
@@ -62,7 +56,7 @@ impl Debounce for AsymEagerDeferPk {
 
                 // Eagerly process key-down events
                 self.last_key_event_time.insert(oscode, now);
-                try_send_panic(process_tx, event);
+                out.push(event);
             }
             KeyValue::Release => {
                 // Check if pending release event is already scheduled
@@ -81,12 +75,12 @@ impl Debounce for AsymEagerDeferPk {
             KeyValue::Repeat => {
                 // Forward repeat events immediately
                 log::debug!("Forwarding repeat event for {:?}", oscode);
-                try_send_panic(process_tx, event);
+                out.push(event);
             }
             _ => {
                 // Forward other key events without debouncing
                 log::debug!("Forwarding other event for {:?}", oscode);
-                try_send_panic(process_tx, event);
+                out.push(event);
             }
         }
 
@@ -94,12 +88,12 @@ impl Debounce for AsymEagerDeferPk {
         !self.release_deadlines.is_empty()
     }
 
-    fn tick(&mut self, process_tx: &Sender<KeyEvent>, now: Instant) -> bool {
+    fn tick(&mut self, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         // Process any release events whose deadlines have passed
         self.release_deadlines.retain(|(release_event, deadline)| {
             if now >= *deadline {
                 log::debug!("Emitting key release for {:?}", release_event.code);
-                try_send_panic(process_tx, *release_event);
+                out.push(*release_event);
                 false // Remove this item from the Vec
             } else {
                 true // Keep this item in the Vec

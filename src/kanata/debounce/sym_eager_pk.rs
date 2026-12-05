@@ -2,9 +2,8 @@ use kanata_parser::cfg::debounce_algorithm::DebounceAlgorithm;
 use std::time::{Duration, Instant};
 
 use crate::kanata::KeyEvent;
-use crate::kanata::debounce::debounce::{Debounce, try_send_panic};
+use crate::kanata::debounce::debounce::Debounce;
 use crate::oskbd::KeyValue;
-use std::sync::mpsc::SyncSender as Sender;
 
 /// Implementation of the sym_eager_pk algorithm
 /// See: https://github.com/qmk/qmk_firmware/blob/6ef97172889ccd5db376b2a9f8825489e24fdac4/docs/feature_debounce_type.md
@@ -42,12 +41,7 @@ impl Debounce for SymEagerPk {
         self.debounce_duration.as_millis() as u16
     }
 
-    fn process_event(
-        &mut self,
-        event: KeyEvent,
-        process_tx: &Sender<KeyEvent>,
-        now: Instant,
-    ) -> bool {
+    fn process_event(&mut self, event: KeyEvent, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         let oscode = event.code;
 
         // If event is a repeat, process it immediately
@@ -57,12 +51,12 @@ impl Debounce for SymEagerPk {
                 oscode,
                 event.value
             );
-            try_send_panic(process_tx, event);
+            out.push(event);
             return !self.lockouts.is_empty();
         }
 
         // End any lockouts that are over before looking at this key.
-        self.tick(process_tx, now);
+        self.tick(out, now);
 
         // Within the lockout, only remember the latest state.
         if let Some(lockout) = self.lockouts.iter_mut().find(|l| l.sent.code == oscode) {
@@ -73,7 +67,7 @@ impl Debounce for SymEagerPk {
 
         // Process the event immediately
         log::debug!("Processing event for {:?}: {:?}", oscode, event.value);
-        try_send_panic(process_tx, event);
+        out.push(event);
         self.lockouts.push(Lockout {
             sent: event,
             latest: event,
@@ -82,7 +76,7 @@ impl Debounce for SymEagerPk {
         true
     }
 
-    fn tick(&mut self, process_tx: &Sender<KeyEvent>, now: Instant) -> bool {
+    fn tick(&mut self, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         let debounce_duration = self.debounce_duration;
         self.lockouts.retain_mut(|lockout| {
             if now < lockout.until {
@@ -98,7 +92,7 @@ impl Debounce for SymEagerPk {
                 lockout.latest.code,
                 lockout.latest.value
             );
-            try_send_panic(process_tx, lockout.latest);
+            out.push(lockout.latest);
             lockout.sent = lockout.latest;
             lockout.until = now + debounce_duration;
             true

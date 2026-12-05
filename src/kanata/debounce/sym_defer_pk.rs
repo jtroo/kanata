@@ -2,9 +2,8 @@ use kanata_parser::cfg::debounce_algorithm::DebounceAlgorithm;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::kanata::debounce::debounce::{Debounce, try_send_panic};
+use crate::kanata::debounce::debounce::Debounce;
 use crate::kanata::{KeyEvent, KeyValue, OsCode};
-use std::sync::mpsc::SyncSender as Sender;
 
 /// Implementation of the sym_defer_pk algorithm
 /// Debouncing per key. On any state change, a per-key timer is set.
@@ -36,19 +35,14 @@ impl Debounce for SymDeferPk {
         self.debounce_duration.as_millis() as u16
     }
 
-    fn process_event(
-        &mut self,
-        event: KeyEvent,
-        process_tx: &Sender<KeyEvent>,
-        now: Instant,
-    ) -> bool {
+    fn process_event(&mut self, event: KeyEvent, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         let oscode = event.code;
 
         match event.value {
             KeyValue::Repeat => {
                 // Forward repeat events immediately
                 log::debug!("Forwarding repeat event for {:?}", oscode);
-                try_send_panic(process_tx, event);
+                out.push(event);
             }
             _ => {
                 let new_deadline = now + self.debounce_duration;
@@ -83,7 +77,7 @@ impl Debounce for SymDeferPk {
         !self.pending_events.is_empty()
     }
 
-    fn tick(&mut self, process_tx: &Sender<KeyEvent>, now: Instant) -> bool {
+    fn tick(&mut self, out: &mut Vec<KeyEvent>, now: Instant) -> bool {
         // Process any events whose debounce duration has passed
         let sent_values = &mut self.sent_values;
         self.pending_events.retain(|(event, deadline)| {
@@ -96,7 +90,7 @@ impl Debounce for SymDeferPk {
                     .unwrap_or(KeyValue::Release);
                 if sent != event.value {
                     log::debug!("Emitting deferred event for {:?}", event.code);
-                    try_send_panic(process_tx, *event);
+                    out.push(*event);
                     sent_values.insert(event.code, event.value);
                 }
                 false // Remove this item from the Vec
