@@ -1582,7 +1582,7 @@ will disable the override from activating.
 (defoverridesv2
   ;; lctl+a will become lalt+9
   ;; except when lsft is held or other-layer is active.
-  (lctl a) (lalt 9) (lsft) (other-layer))
+  (lctl a) (lalt 9) (lsft) (other-layer)
 
   ;; lctl+b will always become lalt+0
   (lctl b) (lalt 0) () ()
