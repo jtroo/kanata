@@ -6933,6 +6933,13 @@ your input into various key/mouse presses.
 
 WARNING: The format of this view may change. Emoji output may break vertical alignment.
 
+For scripts, run `kanata_simulated_input --json -c sim.kbd -s sim.txt`.
+Standard output contains a JSON object with `events`, `finalLayer`, and
+`duration_ms`. Each event has a `type` and a timestamp `t` in milliseconds
+since the start of the simulation. When multiple simulation files are
+provided, the tool prints an array of results in file order. Logs go to
+standard error. `--json` and `--out` are mutually exclusive.
+
 For more details download the files below and run `kanata_simulated_input -c sim.kbd -s sim.txt` +
   - https://github.com/jtroo/kanata/blob/main/docs/simulated_output/sim.kbd[example config] with simple home row mod bindings +
   - https://github.com/jtroo/kanata/blob/main/docs/simulated_output/sim.txt[example input sequence] +
