@@ -955,6 +955,8 @@ It will invoke the action assigned to the same key position on the next layer in
 
 NOTE: If `delegate-to-first-layer` is enabled and the base layer is currently set to the first defined layer, a transparent key on the base layer will fall through directly to `defsrc`.
 
+A `+_+` may also be an item in <<multi,multi>>. In that context it activates the underlying action for the same input coordinate together with the other items. Its position in the `multi` list does not make the other actions sequential, and it is not a physical key name for modifier or key-list arguments. See `cfg_samples/automousekeys-full-map.kbd` for an example that releases a virtual key and also activates the underlying action.
+
 [[use-defsrc]]
 === use-defsrc
 
