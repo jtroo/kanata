@@ -21,6 +21,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+mod device_scanner;
+
 use super::*;
 use crate::{kanata::CalculatedMouseMove, oskbd::KeyEvent};
 use kanata_parser::cfg::DeviceDetectMode;
