@@ -236,6 +236,9 @@ impl KbdIn {
 
     /// Registers the devices found by finished scans.
     fn register_scanned_devices(&mut self) {
+        // A dead device still registered on a path would make the result for that path look
+        // like a duplicate and be skipped.
+        self.remove_stale_devices();
         let mut paths_registered = vec![];
         for (dev, path) in self.scanner.take_results().into_iter().flatten() {
             // Overlapping scans can find the same device again; dropping it closes the fd.
@@ -245,6 +248,7 @@ impl KbdIn {
                 .any(|(_, registered_path)| &path == registered_path)
             {
                 log::debug!("device {path} is already registered");
+                paths_registered.push(path);
                 continue;
             }
             // Don't propagate errors; a device that vanished mid-registration must not
