@@ -22,7 +22,7 @@ pub(super) struct DeviceScanner<T> {
 }
 
 impl<T: Send + 'static> DeviceScanner<T> {
-    /// Spawns the thread "kanata-device-scan". `scan` runs on that thread.
+    /// Spawns the thread "kanata-devscan". `scan` runs on that thread.
     pub(super) fn spawn(
         waker: mio::Waker,
         mut scan: impl FnMut(ScanRequest) -> Vec<T> + Send + 'static,
@@ -30,7 +30,7 @@ impl<T: Send + 'static> DeviceScanner<T> {
         let (requests, request_rx) = mpsc::channel::<ScanRequest>();
         let (result_tx, results) = mpsc::channel::<Vec<T>>();
         std::thread::Builder::new()
-            .name("kanata-device-scan".into())
+            .name("kanata-devscan".into())
             .spawn(move || {
                 // Exits when the scanner is dropped (all senders gone).
                 while let Ok(mut request) = request_rx.recv() {
@@ -84,13 +84,16 @@ mod tests {
     #[test]
     fn request_does_not_block_while_scanning() {
         let (_poll, waker) = poll_and_waker();
-        let scanner = DeviceScanner::spawn(waker, |_| {
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let scanner = DeviceScanner::spawn(waker, move |_| {
+            let _ = started_tx.send(());
             std::thread::sleep(Duration::from_millis(300));
             vec![1u8]
         })
         .unwrap();
         scanner.request(ScanRequest::Autodetect);
-        std::thread::sleep(Duration::from_millis(50));
+        // Wait until the scan is really running, however late the thread starts.
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let start = Instant::now();
         scanner.request(ScanRequest::Autodetect);
         // Far below the 300 ms scan, with headroom for loaded CI runners.
@@ -114,14 +117,18 @@ mod tests {
         let (_poll, waker) = poll_and_waker();
         let scans = Arc::new(AtomicUsize::new(0));
         let scans_in_thread = scans.clone();
+        let (started_tx, started_rx) = mpsc::channel::<()>();
         let scanner = DeviceScanner::spawn(waker, move |_| {
             scans_in_thread.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.send(());
             std::thread::sleep(Duration::from_millis(300));
             vec![0u8]
         })
         .unwrap();
         scanner.request(ScanRequest::Autodetect);
-        std::thread::sleep(Duration::from_millis(100));
+        // The first scan must be running before the burst, or the first
+        // request would merge with it and the count would be 1.
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         for _ in 0..5 {
             scanner.request(ScanRequest::Autodetect);
         }
