@@ -21,6 +21,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+mod device_scanner;
+use device_scanner::{DeviceScanner, ScanRequest};
+
 use super::*;
 use crate::{kanata::CalculatedMouseMove, oskbd::KeyEvent};
 use kanata_parser::cfg::DeviceDetectMode;
@@ -36,13 +39,12 @@ pub struct KbdIn {
     events: Events,
     token_counter: usize,
     inotify: Inotify,
-    include_names: Option<Vec<String>>,
-    exclude_names: Option<Vec<String>>,
-    device_detect_mode: DeviceDetectMode,
+    scanner: DeviceScanner<(Device, String)>,
 }
 
 const INOTIFY_TOKEN_VALUE: usize = 0;
 const INOTIFY_TOKEN: Token = Token(INOTIFY_TOKEN_VALUE);
+const WAKER_TOKEN: Token = Token(1);
 
 pub static WAIT_DEVICE_MS: AtomicU64 = AtomicU64::new(200);
 
@@ -95,16 +97,24 @@ impl KbdIn {
             }
         }
 
+        let waker = mio::Waker::new(poll.registry(), WAKER_TOKEN)?;
+        let scanner = DeviceScanner::spawn(waker, move |request| {
+            scan_for_devices(
+                request,
+                include_names.as_deref(),
+                exclude_names.as_deref(),
+                device_detect_mode,
+            )
+        })?;
+
         let mut kbdin = Self {
             poll,
             missing_device_paths,
             inotify,
             events: Events::with_capacity(32),
             devices: HashMap::default(),
-            token_counter: INOTIFY_TOKEN_VALUE + 1,
-            include_names,
-            exclude_names,
-            device_detect_mode,
+            token_counter: WAKER_TOKEN.0 + 1,
+            scanner,
         };
 
         for (device, dev_path) in devices.into_iter() {
@@ -151,6 +161,7 @@ impl KbdIn {
             const EVENT_LIMIT: usize = 48;
 
             let mut do_rediscover = false;
+            let mut do_register = false;
             for event in &self.events {
                 if let Some((device, _)) = self.devices.get_mut(&event.token()) {
                     if let Err(e) = device.fetch_events().map(|evs| {
@@ -189,13 +200,17 @@ impl KbdIn {
                     // unread means readiness is never signaled again.
                     drain_inotify_events(&mut self.inotify);
                     do_rediscover = true;
+                } else if event.token() == WAKER_TOKEN {
+                    do_register = true;
                 } else {
                     panic!("encountered unexpected epoll event {event:?}");
                 }
             }
             if do_rediscover {
-                log::info!("watch found file changes, looking for new devices");
-                self.rediscover_devices()?;
+                self.request_rediscovery();
+            }
+            if do_register {
+                self.register_scanned_devices();
             }
             if !input_events.is_empty() {
                 return Ok(input_events);
@@ -203,64 +218,50 @@ impl KbdIn {
         }
     }
 
-    fn rediscover_devices(&mut self) -> Result<(), io::Error> {
+    /// Asks the scan thread to look for new devices. Never blocks: the devices it finds are
+    /// registered by `register_scanned_devices` once the scan wakes the poll.
+    fn request_rediscovery(&mut self) {
+        log::info!("watch found file changes, looking for new devices");
+        // Runs before the request so that a device reconnected on the same path is back in the
+        // missing list (or no longer registered) when the scan looks for it.
         self.remove_stale_devices();
-        // This function is kinda ugly but the borrow checker doesn't like all this mutation.
-        let mut paths_registered = vec![];
-        if let Some(ref mut missing) = self.missing_device_paths {
-            if missing.is_empty() {
+        match self.missing_device_paths {
+            Some(ref missing) if missing.is_empty() => {
                 log::info!("no devices are missing, doing nothing");
-                return Ok(());
             }
-            log::info!("checking for {missing:?}");
-            let discovered_devices = missing
-                .iter()
-                .filter_map(|dev_path| {
-                    for _ in 0..(WAIT_DEVICE_MS.load(Ordering::SeqCst) / 10) {
-                        // try a few times with waits in between; device might not be ready
-                        if let Ok(device) = Device::open(dev_path) {
-                            return Some((device, dev_path.clone()));
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    None
-                })
-                .collect::<Vec<(_, _)>>();
-            for (device, dev_path) in discovered_devices {
-                if let Err(e) = self.register_device(device, dev_path.clone()) {
-                    log::warn!("found device {dev_path} but could not register it {e:?}");
-                } else {
-                    paths_registered.push(dev_path);
-                }
+            Some(ref missing) => self.scanner.request(ScanRequest::Paths(missing.clone())),
+            None => self.scanner.request(ScanRequest::Autodetect),
+        }
+    }
+
+    /// Registers the devices found by finished scans.
+    fn register_scanned_devices(&mut self) {
+        // A dead device still registered on a path would make the result for that path look
+        // like a duplicate and be skipped.
+        self.remove_stale_devices();
+        let mut paths_registered = vec![];
+        for (dev, path) in self.scanner.take_results().into_iter().flatten() {
+            // Overlapping scans can find the same device again; dropping it closes the fd.
+            if self
+                .devices
+                .values()
+                .any(|(_, registered_path)| &path == registered_path)
+            {
+                log::debug!("device {path} is already registered");
+                paths_registered.push(path);
+                continue;
+            }
+            // Don't propagate errors; a device that vanished mid-registration must not
+            // kill the event loop and must not prevent registering the other devices.
+            if let Err(e) = self.register_device(dev, path.clone()) {
+                log::warn!("found device {path} but could not register it {e:?}");
+            } else {
+                paths_registered.push(path);
             }
         }
         if let Some(ref mut missing) = self.missing_device_paths {
             missing.retain(|path| !paths_registered.contains(path));
-        } else {
-            log::info!("sleeping for a moment to let devices become ready");
-            std::thread::sleep(std::time::Duration::from_millis(
-                WAIT_DEVICE_MS.load(Ordering::SeqCst),
-            ));
-            for (dev, path) in discover_devices(
-                self.include_names.as_deref(),
-                self.exclude_names.as_deref(),
-                self.device_detect_mode,
-            ) {
-                if self
-                    .devices
-                    .values()
-                    .any(|(_, registered_path)| &path == registered_path)
-                {
-                    continue;
-                }
-                // Don't propagate errors; a device that vanished mid-registration must not
-                // kill the event loop and must not prevent registering the other devices.
-                if let Err(e) = self.register_device(dev, path.clone()) {
-                    log::warn!("found device {path} but could not register it {e:?}");
-                }
-            }
         }
-        Ok(())
     }
 
     /// Drop registered devices whose fd reports ENODEV, so that a reconnected device reusing
@@ -759,6 +760,40 @@ pub fn discover_devices(
         })
         .collect();
     devices
+}
+
+/// Runs on the scan thread: may sleep and open every device node.
+fn scan_for_devices(
+    request: ScanRequest,
+    include_names: Option<&[String]>,
+    exclude_names: Option<&[String]>,
+    device_detect_mode: DeviceDetectMode,
+) -> Vec<(Device, String)> {
+    match request {
+        ScanRequest::Autodetect => {
+            log::info!("sleeping for a moment to let devices become ready");
+            std::thread::sleep(std::time::Duration::from_millis(
+                WAIT_DEVICE_MS.load(Ordering::SeqCst),
+            ));
+            discover_devices(include_names, exclude_names, device_detect_mode)
+        }
+        ScanRequest::Paths(missing) => {
+            log::info!("checking for {missing:?}");
+            missing
+                .into_iter()
+                .filter_map(|dev_path| {
+                    for _ in 0..(WAIT_DEVICE_MS.load(Ordering::SeqCst) / 10) {
+                        // try a few times with waits in between; device might not be ready
+                        if let Ok(device) = Device::open(&dev_path) {
+                            return Some((device, dev_path));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    None
+                })
+                .collect()
+        }
+    }
 }
 
 fn watch_devinput() -> Result<Inotify, io::Error> {
