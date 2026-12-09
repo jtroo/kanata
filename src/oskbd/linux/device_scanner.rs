@@ -5,9 +5,6 @@
 //! runs here instead: callers send a request without blocking, and the finished
 //! batch is handed back through a channel while a `mio::Waker` wakes the poll.
 
-// Used by KbdIn in the next commit.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 
