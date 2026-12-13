@@ -2011,6 +2011,72 @@ In the scenario above, by default the on-release activation
 would trigger deactivation of one-shot;
 thus the pause processing action must be used to stop this from happening.
 
+[[roll]]
+=== roll
+
+**Reference**
+
+Keep keys or layers active after their input key is released,
+as long as another `roll` key with the same tag is still held.
+
+.Syntax:
+[source]
+----
+(roll $tag $action)
+----
+
+[cols="1,3"]
+|===
+| `$tag`
+| A name. All `roll` actions with the same name form one group.
+Groups with different names do not affect each other.
+
+| `$action`
+| A key, `XX`, `layer-while-held`, an output chord such as `C-S-lalt`,
+or a `multi` of these.
+Other actions are a parse error.
+|===
+
+**Description**
+
+A `roll` key acts like its `$action` while held.
+When it is released, there are two cases:
+
+- Another `roll` key with the same tag is still held:
+  the keys and layer of `$action` stay active.
+- No other `roll` key with the same tag is held:
+  the keys and layer of this key are released,
+  together with every state the group was keeping.
+
+A `roll` key with `XX` outputs nothing.
+It can serve as an anchor that only keeps its group active.
+
+Pressing a `roll` key again while its states are kept
+takes those states back.
+They are then released like a normal press of that key.
+
+`roll` can be used inside `tap-hold` variants and `tap-dance`.
+A common use is to roll home row modifiers onto a key of the same hand.
+
+.Example:
+[source]
+----
+(defalias
+  ;; Hold d for ctrl. Hold g as an anchor for the same group.
+  ;; Hold d, hold g, release d, tap d: outputs ctrl+d.
+  d_ctl (tap-hold-release 200 200 d (roll left lctl))
+  g_anc (tap-hold-release 200 200 g (roll left XX))
+
+  ;; A separate group: holding these does not keep the group above active.
+  k_ctl (tap-hold-release 200 200 k (roll right rctl))
+  h_anc (tap-hold-release 200 200 h (roll right XX))
+
+  ;; Several keys or a layer.
+  s_cm (tap-hold-release 200 200 s (roll left (multi lctl lmet)))
+  f_nav (tap-hold-release 200 200 f (roll left (layer-while-held nav)))
+)
+----
+
 [[tap-hold]]
 === tap-hold
 

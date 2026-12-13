@@ -140,6 +140,7 @@ mod output_chord_tests;
 mod override_tests;
 mod release_sim_tests;
 mod repeat_sim_tests;
+mod roll_sim_tests;
 mod seq_sim_tests;
 mod suppress_keys_tests;
 mod switch_sim_tests;

@@ -103,6 +103,7 @@ where
     pub tap_dance_eager: Option<TapDanceEagerState<'a, T>>,
     pub queue: Queue,
     pub oneshot: OneShotState,
+    pub roll: RollState,
     pub keys_to_suppress_for_one_cycle: Vec<KeyCode, 8>,
     pub last_press_tracker: LastPressTracker,
     pub active_sequences: ArrayDeque<SequenceState<'a, T>, 4, arraydeque::behavior::Wrapping>,
@@ -279,6 +280,8 @@ pub struct NormalKeyFlags(pub u8);
 pub const NORMAL_KEY_FLAG_CLEAR_ON_NEXT_ACTION: u8 = 0x01;
 pub const NORMAL_KEY_FLAG_CLEAR_ON_NEXT_RELEASE: u8 = 0x02;
 pub const NORMAL_KEY_FLAG_IS_ONESHOT: u8 = 0x04;
+pub const NORMAL_KEY_FLAG_ROLL_RETAINED: u8 = 0x08;
+pub const NORMAL_KEY_FLAG_ROLL: u8 = 0x10;
 
 impl NormalKeyFlags {
     pub fn nkf_clear_on_next_action(self) -> bool {
@@ -290,6 +293,9 @@ impl NormalKeyFlags {
     pub fn nkf_is_oneshot(self) -> bool {
         self.0 & NORMAL_KEY_FLAG_IS_ONESHOT == NORMAL_KEY_FLAG_IS_ONESHOT
     }
+    pub fn nkf_is_roll_retained(self) -> bool {
+        self.0 & NORMAL_KEY_FLAG_ROLL_RETAINED == NORMAL_KEY_FLAG_ROLL_RETAINED
+    }
 }
 
 /// Metadata about LayerModifier flags.
@@ -297,6 +303,8 @@ impl NormalKeyFlags {
 pub struct LayerModifierFlags(pub u8);
 
 pub const LAYER_MODIFIER_FLAG_IS_ONESHOT: u8 = 0x01;
+pub const LAYER_MODIFIER_FLAG_ROLL_RETAINED: u8 = 0x02;
+pub const LAYER_MODIFIER_FLAG_ROLL: u8 = 0x04;
 
 impl LayerModifierFlags {
     pub fn lmf_oneshot_flag(is_oneshot: bool) -> Self {
@@ -307,6 +315,9 @@ impl LayerModifierFlags {
     }
     pub fn lmf_is_oneshot(self) -> bool {
         self.0 & LAYER_MODIFIER_FLAG_IS_ONESHOT == LAYER_MODIFIER_FLAG_IS_ONESHOT
+    }
+    pub fn lmf_is_roll_retained(self) -> bool {
+        self.0 & LAYER_MODIFIER_FLAG_ROLL_RETAINED == LAYER_MODIFIER_FLAG_ROLL_RETAINED
     }
 }
 
@@ -384,6 +395,10 @@ impl<'a, T: 'a> State<'a, T> {
         custom_release_queue: &mut CustomEventReleaseQueue<'a, T>,
     ) -> Option<Self> {
         match *self {
+            // States kept active by a roll are released by the roll group,
+            // not by a release of their coordinate.
+            NormalKey { flags, .. } if flags.nkf_is_roll_retained() => Some(*self),
+            LayerModifier { flags, .. } if flags.lmf_is_roll_retained() => Some(*self),
             NormalKey { coord, .. }
             | LayerModifier { coord, .. }
             | RepeatingSequence { coord, .. }
@@ -452,6 +467,58 @@ impl<'a, T: 'a> State<'a, T> {
             NormalKey { flags, .. } => flags.nkf_is_oneshot(),
             LayerModifier { flags, .. } => flags.lmf_is_oneshot(),
             _ => false,
+        }
+    }
+    pub fn is_roll_retained(&self) -> bool {
+        match self {
+            NormalKey { flags, .. } => flags.nkf_is_roll_retained(),
+            LayerModifier { flags, .. } => flags.lmf_is_roll_retained(),
+            _ => false,
+        }
+    }
+    /// Mark a key or layer state on `c` as activated by a roll,
+    /// if it is one of the roll's `actions`.
+    fn set_roll<T2>(&mut self, c: KCoord, actions: &[Action<T2>]) {
+        match self {
+            NormalKey {
+                coord,
+                flags,
+                keycode,
+            } if *coord == c
+                && actions
+                    .iter()
+                    .any(|ac| matches!(ac, Action::KeyCode(k) if k == keycode)) =>
+            {
+                flags.0 |= NORMAL_KEY_FLAG_ROLL;
+            }
+            LayerModifier {
+                coord,
+                flags,
+                value,
+            } if *coord == c
+                && actions
+                    .iter()
+                    .any(|ac| matches!(ac, Action::Layer(l) if l == value)) =>
+            {
+                flags.0 |= LAYER_MODIFIER_FLAG_ROLL;
+            }
+            _ => {}
+        }
+    }
+    /// Mark a state on `c` that was activated by a roll as kept active by the roll.
+    fn set_roll_retained(&mut self, c: KCoord) {
+        match self {
+            NormalKey { coord, flags, .. }
+                if *coord == c && flags.0 & NORMAL_KEY_FLAG_ROLL != 0 =>
+            {
+                flags.0 |= NORMAL_KEY_FLAG_ROLL_RETAINED;
+            }
+            LayerModifier { coord, flags, .. }
+                if *coord == c && flags.0 & LAYER_MODIFIER_FLAG_ROLL != 0 =>
+            {
+                flags.0 |= LAYER_MODIFIER_FLAG_ROLL_RETAINED;
+            }
+            _ => {}
         }
     }
 }
@@ -1049,6 +1116,67 @@ pub struct OneShotState {
     pub ticks_to_ignore_events: u16,
 }
 
+/// Contains the state of roll keys.
+#[derive(Debug, Default)]
+pub struct RollState {
+    /// Tags and coordinates of roll keys that are physically held.
+    pub held: Vec<(u16, KCoord), ROLL_MAX_ACTIVE>,
+    /// Tags and coordinates of roll keys that were released
+    /// while another key of the same tag was held.
+    /// Their states stay active until the group is released.
+    pub retained: Vec<(u16, KCoord), ROLL_MAX_ACTIVE>,
+}
+
+/// What to do with the states of a released coordinate.
+#[derive(Debug, PartialEq, Eq)]
+enum RollRelease {
+    /// The coordinate is not a held roll key: release normally.
+    NotRoll,
+    /// Another key of the same tag is held: keep the key and layer states.
+    Retain,
+    /// This was the last held key of its tag: release normally,
+    /// plus the retained states on these coordinates.
+    ReleaseGroup(Vec<KCoord, ROLL_MAX_ACTIVE>),
+}
+
+impl RollState {
+    /// Forget retained states on `coord`. Returns true if there were any.
+    fn take_retained(&mut self, coord: KCoord) -> bool {
+        let len = self.retained.len();
+        self.retained.retain(|(_, c)| *c != coord);
+        self.retained.len() != len
+    }
+
+    fn handle_press(&mut self, tag: u16, coord: KCoord) {
+        if !self.held.contains(&(tag, coord)) {
+            // If full, the key acts as a normal key.
+            let _ = self.held.push((tag, coord));
+        }
+    }
+
+    fn handle_release(&mut self, coord: KCoord) -> RollRelease {
+        let Some(idx) = self.held.iter().position(|(_, c)| *c == coord) else {
+            return RollRelease::NotRoll;
+        };
+        let (tag, _) = self.held.swap_remove(idx);
+        if self.held.iter().any(|(t, _)| *t == tag) {
+            if self.retained.contains(&(tag, coord)) || self.retained.push((tag, coord)).is_ok() {
+                return RollRelease::Retain;
+            }
+            // No space left to keep the state: release normally.
+            return RollRelease::NotRoll;
+        }
+        let coords = self
+            .retained
+            .iter()
+            .filter(|(t, _)| *t == tag)
+            .map(|(_, c)| *c)
+            .collect();
+        self.retained.retain(|(t, _)| *t != tag);
+        RollRelease::ReleaseGroup(coords)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum OneShotRetainableState {
     KeyCode { coord: KCoord, kc: KeyCode },
@@ -1268,6 +1396,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 pause_input_processing_ticks: 0,
                 ticks_to_ignore_events: 0,
             },
+            roll: RollState::default(),
             keys_to_suppress_for_one_cycle: Vec::new(),
             last_press_tracker: Default::default(),
             active_sequences: ArrayDeque::new(),
@@ -1754,6 +1883,20 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
         match queue.event {
             Release(i, j) => {
                 let mut custom = CustomEvent::NoEvent;
+                match self.roll.handle_release((i, j)) {
+                    RollRelease::NotRoll => {}
+                    RollRelease::Retain => {
+                        for s in self.states.iter_mut() {
+                            s.set_roll_retained((i, j));
+                        }
+                    }
+                    RollRelease::ReleaseGroup(coords) => {
+                        self.states.retain(|s| {
+                            !(s.is_roll_retained()
+                                && s.coord().is_some_and(|c| coords.contains(&c)))
+                        });
+                    }
+                }
                 let (do_release, overflow_key) = self.oneshot.handle_release((i, j));
                 if do_release {
                     self.states.retain(|s| {
@@ -1772,6 +1915,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                                 // NormalKey is a valid oneshot state,
                                 // may need to keep.
                                 *coord != (i, j)
+                                    || s.is_roll_retained()
                                     || self.oneshot.state_to_retain_on_release.contains(
                                         &OneShotRetainableState::KeyCode {
                                             coord: *coord,
@@ -1787,6 +1931,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                                 // LayerModifier is a valid oneshot state,
                                 // may need to keep.
                                 *coord != (i, j)
+                                    || s.is_roll_retained()
                                     || flags.lmf_is_oneshot()
                                         && self.oneshot.state_to_retain_on_release.contains(
                                             &OneShotRetainableState::Layer {
@@ -2146,6 +2291,31 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 if let Some(overflow) = self.oneshot.keys.push_back((coord.0, coord.1)) {
                     self.event(Event::Release(overflow.0, overflow.1));
                 }
+                return custom;
+            }
+            &Roll(roll) => {
+                // A re-pressed roll key takes back the states it left behind,
+                // so the new press does not stack a second copy of them.
+                if self.roll.take_retained(coord) {
+                    self.states
+                        .retain(|s| !(s.is_roll_retained() && s.coord() == Some(coord)));
+                }
+                let custom = self.do_action(
+                    roll.action,
+                    coord,
+                    delay,
+                    false,
+                    layer_stack,
+                    custom_activation_count,
+                );
+                let actions = match roll.action {
+                    MultipleActions(acs) => acs,
+                    ac => core::slice::from_ref(ac),
+                };
+                for s in self.states.iter_mut() {
+                    s.set_roll(coord, actions);
+                }
+                self.roll.handle_press(roll.tag, coord);
                 return custom;
             }
             &OneShotIgnoreEventsTicks(ticks) => {

@@ -228,6 +228,25 @@ pub enum OneShotEndConfig {
 /// Defines the maximum number of one shot keys that can be combined.
 pub const ONE_SHOT_MAX_ACTIVE: usize = 16;
 
+/// Define roll key behaviour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Roll<'a, T = core::convert::Infallible>
+where
+    T: 'a,
+{
+    /// Roll keys with the same tag form a group.
+    /// Releasing a roll key while another key of its group is held
+    /// keeps the key or layer state of the released key active.
+    /// The kept states are released with the last held key of the group.
+    pub tag: u16,
+    /// Action to activate. Only keycodes, layer-while-held, no-op,
+    /// and multiple actions of these are expected.
+    pub action: &'a Action<'a, T>,
+}
+
+/// Defines the maximum number of roll keys that can be held or kept active at once.
+pub const ROLL_MAX_ACTIVE: usize = 16;
+
 /// Define tap dance behaviour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TapDance<'a, T = core::convert::Infallible>
@@ -383,6 +402,12 @@ where
     OneShot(&'a OneShot<'a, T>),
     /// An action to ignore processing of events for OneShot.
     OneShotIgnoreEventsTicks(u16),
+    /// Roll key. See `struct Roll` for configuration info.
+    /// Activates `action` like a normal key.
+    /// When released while another roll key of the same tag is held,
+    /// the key and layer states of `action` stay active
+    /// until the last held roll key of that tag is released.
+    Roll(&'a Roll<'a, T>),
     /// Tap-dance key. When tapping the key N times in quck succession, activates the N'th action
     /// in `actions`. The action will activate in the following conditions:
     ///

@@ -48,6 +48,7 @@ pub const ONE_SHOT_PRESS_PCANCEL_A: &str = "one-shot↓⤫";
 pub const ONE_SHOT_RELEASE_PCANCEL: &str = "one-shot-release-pcancel";
 pub const ONE_SHOT_RELEASE_PCANCEL_A: &str = "one-shot↑⤫";
 pub const ONE_SHOT_PAUSE_PROCESSING: &str = "one-shot-pause-processing";
+pub const ROLL: &str = "roll";
 pub const TAP_DANCE: &str = "tap-dance";
 pub const TAP_DANCE_EAGER: &str = "tap-dance-eager";
 pub const CHORD: &str = "chord";
@@ -185,6 +186,7 @@ pub fn is_list_action(ac: &str) -> bool {
         ONE_SHOT_PRESS_PCANCEL_A,
         ONE_SHOT_RELEASE_PCANCEL,
         ONE_SHOT_RELEASE_PCANCEL_A,
+        ROLL,
         TAP_DANCE,
         TAP_DANCE_EAGER,
         CHORD,
