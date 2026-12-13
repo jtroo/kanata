@@ -80,6 +80,11 @@ test/sim.txt in the current working directory and
     /// This flag generates an error if the binary is compiled without simulated output.
     #[arg(short = 'o', long, verbatim_doc_comment)]
     out: Option<String>,
+
+    /// Output simulation results as JSON instead of ASCII timeline.
+    /// JSON output includes structured events with timestamps, layer changes, and actions.
+    #[arg(long, conflicts_with = "out", verbatim_doc_comment)]
+    json: bool,
 }
 
 fn log_init() {
@@ -101,11 +106,10 @@ fn log_init() {
 }
 
 /// Parse CLI arguments
-fn cli_init_fsim() -> Result<(ValidatedArgs, Vec<PathBuf>, Option<String>)> {
-    let args = Args::parse();
-    let cfg_paths = args.cfg.unwrap_or_else(default_cfg);
-    let sim_paths = args.sim.unwrap_or_else(default_sim);
-    let sim_appendix = args.out;
+fn cli_init_fsim() -> Result<(ValidatedArgs, Vec<PathBuf>, Args)> {
+    let mut args = Args::parse();
+    let cfg_paths = args.cfg.take().unwrap_or_else(default_cfg);
+    let sim_paths = args.sim.take().unwrap_or_else(default_sim);
 
     log::info!(
         "kanata_simulated_input v{} starting",
@@ -143,7 +147,7 @@ fn cli_init_fsim() -> Result<(ValidatedArgs, Vec<PathBuf>, Option<String>)> {
             nodelay: true,
         },
         sim_paths,
-        sim_appendix,
+        args,
     ))
 }
 
@@ -196,6 +200,13 @@ fn apply_layer_switch(k: &mut Kanata, layer_name: &str) -> Result<()> {
         .ok_or_else(|| anyhow!("unknown layer: {layer_name}"))?;
     log::info!("layer-switch: {layer_name} (index {layer_idx})");
     k.layout.bm().set_default_layer(layer_idx);
+    #[cfg(all(
+        not(feature = "simulated_input"),
+        not(feature = "passthru_ahk"),
+        feature = "simulated_output"
+    ))]
+    k.kbd_out
+        .record_layer_change(&k.layer_info[k.layout.b().current_layer()].name);
     Ok(())
 }
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -227,16 +238,19 @@ fn kbd_out_log(
             LogFmtT::InKeyUp => {
                 if let Some(key_code) = _key_code {
                     _kbd_out.log.in_release_key(key_code);
+                    _kbd_out.record_input(key_code, SimKeyAction::Release);
                 }
             }
             LogFmtT::InKeyDown => {
                 if let Some(key_code) = _key_code {
                     _kbd_out.log.in_press_key(key_code);
+                    _kbd_out.record_input(key_code, SimKeyAction::Press);
                 }
             }
             LogFmtT::InKeyRep => {
                 if let Some(key_code) = _key_code {
                     _kbd_out.log.in_repeat_key(key_code);
+                    _kbd_out.record_input(key_code, SimKeyAction::Repeat);
                 }
             }
         }
@@ -244,18 +258,41 @@ fn kbd_out_log(
 }
 fn main_impl() -> Result<()> {
     log_init();
-    let (args, sim_paths, _sim_appendix) = cli_init_fsim()?;
+    let (args, sim_paths, options) = cli_init_fsim()?;
     #[cfg(not(feature = "simulated_output"))]
     {
-        if _sim_appendix.is_some() {
+        if options.out.is_some() {
             bail!(
                 "The program was compiled without simulated output. The -o|--out flag is unsupported"
             );
         }
     }
+    #[cfg(not(all(
+        not(feature = "simulated_input"),
+        not(feature = "passthru_ahk"),
+        feature = "simulated_output"
+    )))]
+    if options.json {
+        bail!("The --json flag requires a build with simulated output only");
+    }
+    #[cfg(all(
+        not(feature = "simulated_input"),
+        not(feature = "passthru_ahk"),
+        feature = "simulated_output"
+    ))]
+    let mut results = Vec::new();
 
     for config_sim_file in &sim_paths {
         let mut k = Kanata::new(&args)?;
+        #[cfg(all(
+            not(feature = "simulated_input"),
+            not(feature = "passthru_ahk"),
+            feature = "simulated_output"
+        ))]
+        if options.json {
+            k.kbd_out
+                .start_simulation_recording(&k.layer_info[k.layout.b().current_layer()].name);
+        }
         log::info!("Evaluating simulation file = {:?}", config_sim_file);
         let s = std::fs::read_to_string(config_sim_file)?;
         for l in s.lines() {
@@ -359,13 +396,26 @@ fn main_impl() -> Result<()> {
             not(feature = "passthru_ahk"),
             feature = "simulated_output"
         ))]
-        println!("{}", k.kbd_out.outputs.events.join("\n"));
-        #[cfg(all(
-            not(feature = "simulated_input"),
-            not(feature = "passthru_ahk"),
-            feature = "simulated_output"
-        ))]
-        k.kbd_out.log.end(config_sim_file, _sim_appendix.clone());
+        match k.kbd_out.take_simulation_result() {
+            Some(result) => results.push(result),
+            None => {
+                println!("{}", k.kbd_out.outputs.events.join("\n"));
+                k.kbd_out.log.end(config_sim_file, options.out.clone());
+            }
+        }
+    }
+
+    #[cfg(all(
+        not(feature = "simulated_input"),
+        not(feature = "passthru_ahk"),
+        feature = "simulated_output"
+    ))]
+    if options.json {
+        let json = match results.as_slice() {
+            [result] => serde_json::to_string_pretty(result)?,
+            _ => serde_json::to_string_pretty(&results)?,
+        };
+        println!("{json}");
     }
 
     Ok(())

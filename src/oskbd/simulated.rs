@@ -1,10 +1,75 @@
 //! Output that just prints text to stdout instead of actually doing anything OS-related.
 //! See <../../docs/simulated_output/sim_out.txt> for an example output.
 use indoc::formatdoc;
+#[cfg(feature = "simulated_output")]
+use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Structured simulation event for JSON output.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "simulated_output", derive(Serialize))]
+#[cfg_attr(
+    feature = "simulated_output",
+    serde(tag = "type", rename_all = "lowercase")
+)]
+pub enum SimEvent {
+    Input {
+        t: u64,
+        action: SimKeyAction,
+        key: String,
+    },
+    Output {
+        t: u64,
+        action: SimKeyAction,
+        key: String,
+    },
+    Layer {
+        t: u64,
+        from: String,
+        to: String,
+    },
+    Unicode {
+        t: u64,
+        #[cfg_attr(feature = "simulated_output", serde(rename = "char"))]
+        character: String,
+    },
+    Mouse {
+        t: u64,
+        action: SimMouseAction,
+        data: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "simulated_output", derive(Serialize))]
+#[cfg_attr(feature = "simulated_output", serde(rename_all = "lowercase"))]
+pub enum SimKeyAction {
+    Press,
+    Release,
+    Repeat,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "simulated_output", derive(Serialize))]
+#[cfg_attr(feature = "simulated_output", serde(rename_all = "lowercase"))]
+pub enum SimMouseAction {
+    Click,
+    Release,
+    Move,
+    Scroll,
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "simulated_output", derive(Serialize))]
+pub struct SimulationResult {
+    pub events: Vec<SimEvent>,
+    #[cfg_attr(feature = "simulated_output", serde(rename = "finalLayer"))]
+    pub final_layer: Option<String>,
+    pub duration_ms: u64,
+}
 
 pub fn concat_os_str2(a: &OsStr, b: &OsStr) -> OsString {
     let mut ret = OsString::with_capacity(a.len() + b.len()); // allocate once
@@ -338,6 +403,7 @@ impl Outputs {
 pub struct KbdOut {
     pub log: LogFmt,
     pub outputs: Outputs,
+    simulation: Option<SimulationResult>,
 }
 
 impl KbdOut {
@@ -345,6 +411,7 @@ impl KbdOut {
         Ok(Self {
             log: LogFmt::new(),
             outputs: Outputs::new(),
+            simulation: None,
         })
     }
 
@@ -378,6 +445,21 @@ impl KbdOut {
         true
     }
     pub fn write_key(&mut self, key: OsCode, value: KeyValue) -> Result<(), io::Error> {
+        if self.simulation.is_some() {
+            let action = match value {
+                KeyValue::Press => Some(SimKeyAction::Press),
+                KeyValue::Release => Some(SimKeyAction::Release),
+                KeyValue::Repeat => Some(SimKeyAction::Repeat),
+                KeyValue::Tap | KeyValue::WakeUp => None,
+            };
+            if let Some(action) = action {
+                self.record_sim_event(|t| SimEvent::Output {
+                    t,
+                    action,
+                    key: Self::canonical_key_name(KeyCode::from(key)),
+                });
+            }
+        }
         let key_ev = KeyEvent::new(key, value);
         let event = {
             #[cfg(target_os = "macos")]
@@ -407,21 +489,40 @@ impl KbdOut {
     pub fn release_tracked_output_keys(&mut self, _reason: &str) {}
     pub fn send_unicode(&mut self, c: char) -> Result<(), io::Error> {
         self.log.send_unicode(c);
+        self.record_sim_event(|t| SimEvent::Unicode {
+            t,
+            character: c.to_string(),
+        });
         self.outputs.push(format!("outU:{c}"));
         Ok(())
     }
     pub fn click_btn(&mut self, btn: Btn) -> Result<(), io::Error> {
         self.log.click_btn(btn);
+        self.record_sim_event(|t| SimEvent::Mouse {
+            t,
+            action: SimMouseAction::Click,
+            data: format!("{btn:?}"),
+        });
         self.outputs.push(format!("out🖰:↓{btn:?}"));
         Ok(())
     }
     pub fn release_btn(&mut self, btn: Btn) -> Result<(), io::Error> {
         self.log.release_btn(btn);
+        self.record_sim_event(|t| SimEvent::Mouse {
+            t,
+            action: SimMouseAction::Release,
+            data: format!("{btn:?}"),
+        });
         self.outputs.push(format!("out🖰:↑{btn:?}"));
         Ok(())
     }
     pub fn scroll(&mut self, direction: MWheelDirection, distance: u16) -> Result<(), io::Error> {
         self.log.scroll(direction, distance);
+        self.record_sim_event(|t| SimEvent::Mouse {
+            t,
+            action: SimMouseAction::Scroll,
+            data: format!("{direction:?},{distance}"),
+        });
         self.outputs
             .push(format!("scroll:{direction:?},{distance:?}"));
         Ok(())
@@ -429,6 +530,11 @@ impl KbdOut {
     pub fn move_mouse(&mut self, mv: CalculatedMouseMove) -> Result<(), io::Error> {
         let (direction, distance) = (mv.direction, mv.distance);
         self.log.move_mouse(direction, distance);
+        self.record_sim_event(|t| SimEvent::Mouse {
+            t,
+            action: SimMouseAction::Move,
+            data: format!("{direction:?},{distance}"),
+        });
         self.outputs
             .push(format!("out🖰:move {direction:?},{distance:?}"));
         Ok(())
@@ -437,6 +543,11 @@ impl KbdOut {
         for mv in moves {
             let (direction, distance) = (&mv.direction, &mv.distance);
             self.log.move_mouse(*direction, *distance);
+            self.record_sim_event(|t| SimEvent::Mouse {
+                t,
+                action: SimMouseAction::Move,
+                data: format!("{direction:?},{distance}"),
+            });
             self.outputs
                 .push(format!("out🖰:move {direction:?},{distance:?}"));
         }
@@ -444,12 +555,190 @@ impl KbdOut {
     }
     pub fn set_mouse(&mut self, x: u16, y: u16) -> Result<(), io::Error> {
         self.log.set_mouse(x, y);
+        self.record_sim_event(|t| SimEvent::Mouse {
+            t,
+            action: SimMouseAction::Move,
+            data: format!("@{x},{y}"),
+        });
         log::info!("out🖰:@{x},{y}");
         Ok(())
     }
     pub fn tick(&mut self) {
         self.outputs.ticks += 1;
         self.log.ticks += 1;
+        if let Some(simulation) = &mut self.simulation {
+            simulation.duration_ms += 1;
+        }
+    }
+
+    fn canonical_key_name(kc: KeyCode) -> String {
+        match kc {
+            KeyCode::Kb1 => "1".into(),
+            KeyCode::Kb2 => "2".into(),
+            KeyCode::Kb3 => "3".into(),
+            KeyCode::Kb4 => "4".into(),
+            KeyCode::Kb5 => "5".into(),
+            KeyCode::Kb6 => "6".into(),
+            KeyCode::Kb7 => "7".into(),
+            KeyCode::Kb8 => "8".into(),
+            KeyCode::Kb9 => "9".into(),
+            KeyCode::Kb0 => "0".into(),
+            KeyCode::A => "a".into(),
+            KeyCode::B => "b".into(),
+            KeyCode::C => "c".into(),
+            KeyCode::D => "d".into(),
+            KeyCode::E => "e".into(),
+            KeyCode::F => "f".into(),
+            KeyCode::G => "g".into(),
+            KeyCode::H => "h".into(),
+            KeyCode::I => "i".into(),
+            KeyCode::J => "j".into(),
+            KeyCode::K => "k".into(),
+            KeyCode::L => "l".into(),
+            KeyCode::M => "m".into(),
+            KeyCode::N => "n".into(),
+            KeyCode::O => "o".into(),
+            KeyCode::P => "p".into(),
+            KeyCode::Q => "q".into(),
+            KeyCode::R => "r".into(),
+            KeyCode::S => "s".into(),
+            KeyCode::T => "t".into(),
+            KeyCode::U => "u".into(),
+            KeyCode::V => "v".into(),
+            KeyCode::W => "w".into(),
+            KeyCode::X => "x".into(),
+            KeyCode::Y => "y".into(),
+            KeyCode::Z => "z".into(),
+            KeyCode::Minus => "min".into(),
+            KeyCode::Equal => "eql".into(),
+            KeyCode::Grave => "grv".into(),
+            KeyCode::LBracket => "lbrc".into(),
+            KeyCode::RBracket => "rbrc".into(),
+            KeyCode::Bslash => "bksl".into(),
+            KeyCode::NonUsBslash => "nubs".into(),
+            KeyCode::NonUsHash => "nuhs".into(),
+            KeyCode::SColon => "scln".into(),
+            KeyCode::Quote => "apos".into(),
+            KeyCode::Comma => "comm".into(),
+            KeyCode::Dot => "dot".into(),
+            KeyCode::Slash => "slash".into(),
+            KeyCode::BSpace => "bspc".into(),
+            KeyCode::Tab => "tab".into(),
+            KeyCode::Enter => "ret".into(),
+            KeyCode::Escape => "esc".into(),
+            KeyCode::Space => "spc".into(),
+            KeyCode::CapsLock => "caps".into(),
+            KeyCode::Insert => "ins".into(),
+            KeyCode::Delete => "del".into(),
+            KeyCode::Home => "home".into(),
+            KeyCode::End => "end".into(),
+            KeyCode::PgUp => "pgup".into(),
+            KeyCode::PgDown => "pgdn".into(),
+            KeyCode::Up => "up".into(),
+            KeyCode::Down => "down".into(),
+            KeyCode::Left => "left".into(),
+            KeyCode::Right => "right".into(),
+            KeyCode::LCtrl => "lctl".into(),
+            KeyCode::RCtrl => "rctl".into(),
+            KeyCode::LShift => "lsft".into(),
+            KeyCode::RShift => "rsft".into(),
+            KeyCode::LAlt => "lalt".into(),
+            KeyCode::RAlt => "ralt".into(),
+            KeyCode::LGui => "lmet".into(),
+            KeyCode::RGui => "rmet".into(),
+            KeyCode::F1 => "f1".into(),
+            KeyCode::F2 => "f2".into(),
+            KeyCode::F3 => "f3".into(),
+            KeyCode::F4 => "f4".into(),
+            KeyCode::F5 => "f5".into(),
+            KeyCode::F6 => "f6".into(),
+            KeyCode::F7 => "f7".into(),
+            KeyCode::F8 => "f8".into(),
+            KeyCode::F9 => "f9".into(),
+            KeyCode::F10 => "f10".into(),
+            KeyCode::F11 => "f11".into(),
+            KeyCode::F12 => "f12".into(),
+            KeyCode::KpSlash => "kp/".into(),
+            KeyCode::KpAsterisk => "kp*".into(),
+            KeyCode::KpMinus => "kp-".into(),
+            KeyCode::KpPlus => "kp+".into(),
+            KeyCode::KpEnter => "kprt".into(),
+            KeyCode::Kp0 => "kp0".into(),
+            KeyCode::Kp1 => "kp1".into(),
+            KeyCode::Kp2 => "kp2".into(),
+            KeyCode::Kp3 => "kp3".into(),
+            KeyCode::Kp4 => "kp4".into(),
+            KeyCode::Kp5 => "kp5".into(),
+            KeyCode::Kp6 => "kp6".into(),
+            KeyCode::Kp7 => "kp7".into(),
+            KeyCode::Kp8 => "kp8".into(),
+            KeyCode::Kp9 => "kp9".into(),
+            KeyCode::KpDot => "kp.".into(),
+            KeyCode::KpEqual => "NumpadEqual".into(),
+            _ => format!("{:?}", kc).to_lowercase(),
+        }
+    }
+
+    fn record_sim_event(&mut self, make_event: impl FnOnce(u64) -> SimEvent) {
+        if let Some(simulation) = &mut self.simulation {
+            simulation.events.push(make_event(simulation.duration_ms));
+        }
+    }
+
+    pub fn record_input(&mut self, key: OsCode, action: SimKeyAction) {
+        self.record_sim_event(|t| SimEvent::Input {
+            t,
+            action,
+            key: Self::canonical_key_name(KeyCode::from(key)),
+        });
+    }
+
+    pub fn record_layer_change(&mut self, to: &str) {
+        if let Some(simulation) = &mut self.simulation
+            && simulation.final_layer.as_deref() != Some(to)
+            && let Some(from) = simulation.final_layer.replace(to.to_owned())
+        {
+            simulation.events.push(SimEvent::Layer {
+                t: simulation.duration_ms,
+                from,
+                to: to.to_owned(),
+            });
+        }
+    }
+
+    pub fn start_simulation_recording(&mut self, initial_layer: &str) {
+        self.simulation = Some(SimulationResult {
+            events: Vec::new(),
+            final_layer: Some(initial_layer.to_owned()),
+            duration_ms: 0,
+        });
+    }
+
+    pub fn take_simulation_result(&mut self) -> Option<SimulationResult> {
+        self.simulation.take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_key_names_are_ascii_and_kanata_style() {
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::CapsLock), "caps");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Escape), "esc");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Left), "left");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::LCtrl), "lctl");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::LGui), "lmet");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Minus), "min");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Equal), "eql");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Enter), "ret");
+        assert_eq!(KbdOut::canonical_key_name(KeyCode::Space), "spc");
+        assert!(
+            KbdOut::canonical_key_name(KeyCode::CapsLock)
+                .chars()
+                .all(|c| c.is_ascii())
+        );
     }
 }
 
