@@ -111,7 +111,7 @@ struct ZchDynamicState {
 }
 
 impl ZchDynamicState {
-    fn zchd_tick(&mut self, is_caps_word_active: bool) {
+    fn zchd_tick(&mut self, is_caps_word_active: bool, layout_pending: bool) {
         const TICKS_UNTIL_FORCE_STATE_RESET: u16 = 10000;
         self.zchd_ticks_since_state_change += 1;
         self.zchd_is_caps_word_active = is_caps_word_active;
@@ -127,7 +127,9 @@ impl ZchDynamicState {
             ZchEnabledState::Enabled => {
                 // Only run disable-check logic if ticks is already greater than zero, because zero
                 // means deadline has never been triggered by any press.
-                if self.zchd_ticks_until_disable > 0 {
+                // Freeze the deadline while the layout defers output: it measures how fast the user
+                // pressed the chord, not how long a tap-hold delayed a key.
+                if !layout_pending && self.zchd_ticks_until_disable > 0 {
                     self.zchd_ticks_until_disable = self.zchd_ticks_until_disable.saturating_sub(1);
                     if self.zchd_ticks_until_disable == 0 {
                         log::debug!("zippy enable->disable");
@@ -376,7 +378,9 @@ impl ZchState {
                         kb.press_key(OsCode::KEY_BACKSPACE)?;
                         kb.release_key(OsCode::KEY_BACKSPACE)?;
                     }
-                    self.zchd.zchd_characters_to_delete_on_next_activation = 0;
+                    // The kept prefix is still on screen, so the next activation must delete it.
+                    self.zchd.zchd_characters_to_delete_on_next_activation =
+                        common_prefix_len_from_past_activation;
                     self.zchd.zchd_prior_activation_output_count =
                         ZchOutput::display_len(&a.zch_output);
                 } else {
@@ -486,6 +490,11 @@ impl ZchState {
                     self.zchd.zchd_prior_activation_output_count += 1;
                     self.zchd.zchd_characters_to_delete_on_next_activation += 1;
 
+                    // Release the eagerly typed participating space first: the OS coalesces a
+                    // second Space press while one is held, which would drop the smart space.
+                    if self.zchd.zchd_input_keys.zchik_contains(OsCode::KEY_SPACE) {
+                        kb.release_key(OsCode::KEY_SPACE)?;
+                    }
                     kb.press_key(OsCode::KEY_SPACE)?;
                     kb.release_key(OsCode::KEY_SPACE)?;
                 }
@@ -555,8 +564,8 @@ impl ZchState {
     }
 
     /// Tick the zch output state.
-    pub(crate) fn zch_tick(&mut self, is_caps_word_active: bool) {
-        self.zchd.zchd_tick(is_caps_word_active);
+    pub(crate) fn zch_tick(&mut self, is_caps_word_active: bool, layout_pending: bool) {
+        self.zchd.zchd_tick(is_caps_word_active, layout_pending);
     }
 
     /// Returns true if zch state has no further processing so the idling optimization can

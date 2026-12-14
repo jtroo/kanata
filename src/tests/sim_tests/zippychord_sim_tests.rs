@@ -874,3 +874,159 @@ fn sim_zippychord_change_config_tracks_shift_while_dictionary_is_empty() {
         ),
     );
 }
+
+// Explicit \n: a "\" line-continuation would strip the significant leading spaces.
+static ZIPPY_LEADING_SPACE_CONTENT: &str = "\n a\ta\n das\tdass\ndas\tdas\n";
+
+static ZIPPY_CFG_DEADLINE50: &str =
+    "(defsrc lalt)(deflayer base (caps-word 2000))(defzippy file on-first-press-chord-deadline 50)";
+
+// Both press orders of a chord with a tap-hold space must give the same output.
+#[test]
+fn sim_zippy_taphold_chord_press_order_dependent() {
+    static CFG: &str = "(defsrc spc n)\
+        (deflayer base (tap-hold 200 200 spc (layer-while-held l2)) n)\
+        (deflayer l2 spc n)\
+        (defzippy file on-first-press-chord-deadline 20 \
+         idle-reactivate-time 100 smart-space full)";
+    static CONTENT: &str = "\n n\tno\n";
+
+    let n_first = overlap_net_text(
+        &simulate_with_zippy_file_content(CFG, "d:n t:5 d:spc t:10 u:n t:5 u:spc t:300", CONTENT)
+            .to_ascii(),
+    );
+    let space_first = overlap_net_text(
+        &simulate_with_zippy_file_content(CFG, "d:spc t:5 d:n t:10 u:spc t:5 u:n t:300", CONTENT)
+            .to_ascii(),
+    );
+
+    assert_eq!(
+        n_first, space_first,
+        "press order changed the chord output (a chord is a set): n-first={n_first:?} space-first={space_first:?}"
+    );
+    assert_eq!(
+        "no ", n_first,
+        "both press orders must expand the \" n\"->\"no\" chord with a smart trailing space"
+    );
+}
+
+// The same SPACE+a gesture yields "a", "a " or " a" depending on whether zippy is
+// in its post-typing disabled window and on the press order.
+#[test]
+fn sim_zippy_leading_space_nondeterministic() {
+    let enabled = simulate_with_zippy_file_content(
+        ZIPPY_CFG_DEADLINE50,
+        "d:spc d:a t:300",
+        ZIPPY_LEADING_SPACE_CONTENT,
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:Space t:1ms dn:BSpace up:BSpace up:A dn:A", enabled,
+        "enabled -> chord fires -> output \"a\" (space swallowed)"
+    );
+
+    let disabled_a_first = simulate_with_zippy_file_content(
+        ZIPPY_CFG_DEADLINE50,
+        "d:x u:x t:5 d:a d:spc t:300",
+        ZIPPY_LEADING_SPACE_CONTENT,
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:X t:1ms up:X t:4ms dn:A t:1ms dn:Space", disabled_a_first,
+        "disabled + a-first -> literal \"a \" (trailing space)"
+    );
+
+    let disabled_spc_first = simulate_with_zippy_file_content(
+        ZIPPY_CFG_DEADLINE50,
+        "d:x u:x t:5 d:spc d:a t:300",
+        ZIPPY_LEADING_SPACE_CONTENT,
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:X t:1ms up:X t:4ms dn:Space t:1ms dn:A", disabled_spc_first,
+        "disabled + space-first -> literal \" a\" (leading space)"
+    );
+}
+
+// A real OS coalesces two Space presses without a release, losing the smart space.
+#[test]
+fn sim_zippy_leading_space_first_no_double_space_press() {
+    static CFG: &str = "(defsrc spc n)(deflayer base spc n)(defzippy file smart-space full)";
+    static CONTENT: &str = "\n n\tno\n";
+    let raw = simulate_with_zippy_file_content(CFG, "d:spc d:n t:50", CONTENT).to_spaces();
+    assert_eq!(
+        Ok(()),
+        check_no_double_press(&raw),
+        "space-first leading-space chord must not press Space twice without a release\n  raw: {raw}"
+    );
+}
+
+/// The OS coalesces a second press of a held key, so its effect is lost.
+fn check_no_double_press(events: &str) -> std::result::Result<(), String> {
+    let mut down = std::collections::BTreeSet::new();
+    for tok in events.split_whitespace() {
+        if let Some(name) = tok.strip_prefix("out:↓") {
+            if !down.insert(name) {
+                return Err(format!("key {name} pressed twice without a release"));
+            }
+        } else if let Some(name) = tok.strip_prefix("out:↑") {
+            down.remove(name);
+        }
+    }
+    Ok(())
+}
+
+fn overlap_net_text(ascii: &str) -> String {
+    let mut out: Vec<char> = Vec::new();
+    let mut shift = false;
+    for tok in ascii.split_ascii_whitespace() {
+        if let Some(key) = tok.strip_prefix("dn:") {
+            match key {
+                "LShift" | "RShift" => shift = true,
+                "BSpace" => {
+                    out.pop();
+                }
+                "Space" => out.push(' '),
+                k => {
+                    if let Some(c) = overlap_key_to_char(k) {
+                        out.push(if shift { c.to_ascii_uppercase() } else { c });
+                    }
+                }
+            }
+        } else if let Some(key) = tok.strip_prefix("up:")
+            && matches!(key, "LShift" | "RShift")
+        {
+            shift = false;
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn overlap_key_to_char(key: &str) -> Option<char> {
+    if let Some(d) = key.strip_prefix("Kb") {
+        return d.chars().next();
+    }
+    let mut chars = key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => Some(c.to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
+// The prefix "c" kept on screen by the common-prefix optimization must still be
+// deleted by the next activation.
+#[test]
+fn repro_overlap_underdelete() {
+    let content = "\nb\tc\n b\tcfbcc\n bd\tfee \n";
+    let ascii = simulate_with_zippy_file_content(
+        ZIPPY_CFG_DEADLINE50,
+        "t:600 d:b d:spc d:d t:20 u:spc u:b u:d t:300",
+        content,
+    )
+    .to_ascii();
+    assert_eq!(
+        "fee ",
+        overlap_net_text(&ascii),
+        "stray leading char not erased"
+    );
+}
