@@ -81,7 +81,7 @@ pub(crate) fn add_key_output_from_action_to_key_pos(
             add_key_output_from_action_to_key_pos(osc_slot, hold, outputs, overrides);
             add_key_output_from_action_to_key_pos(osc_slot, timeout_action, outputs, overrides);
         }
-        Action::OneShot(OneShot { action: ac, .. }) => {
+        Action::OneShot(OneShot { action: ac, .. }) | Action::Roll(Roll { action: ac, .. }) => {
             add_key_output_from_action_to_key_pos(osc_slot, ac, outputs, overrides);
         }
         Action::MultipleKeyCodes(kcs) => {

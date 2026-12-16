@@ -2760,3 +2760,34 @@ fn defchordsv2_include_of_missing_file_is_an_error() {
         err.msg
     );
 }
+
+#[test]
+fn roll_rejects_bad_params() {
+    for (action, msg) in [
+        ("(roll t)", "roll expects a tag name"),
+        ("(roll t lctl lalt)", "roll expects a tag name"),
+        ("(roll (t) lctl)", "roll tag must be a name"),
+        ("(roll t (macro a))", "roll is only allowed to contain"),
+        (
+            "(roll t (multi lctl (macro a)))",
+            "roll is only allowed to contain",
+        ),
+        ("(roll t _)", "roll is only allowed to contain"),
+    ] {
+        let source = format!("(defsrc a)\n(deflayer base {action})\n");
+        let err = parse_cfg(&source).expect_err(action);
+        assert!(err.msg.contains(msg), "{action}: real e: {}", err.msg);
+    }
+}
+
+#[test]
+fn roll_accepts_allowed_actions() {
+    let source = "
+(defsrc a b c d e)
+(deflayer base
+  (roll t1 lctl) (roll t1 XX) (roll t2 (layer-while-held l2))
+  (roll t2 (multi lctl lalt)) (roll t1 C-lsft))
+(deflayer l2 _ _ _ _ _)
+";
+    parse_cfg(source).expect("roll with keys, XX, layers and multi parses");
+}
