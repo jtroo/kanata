@@ -190,3 +190,73 @@ fn roll_in_multi_keeps_only_roll_keys() {
         result
     );
 }
+
+const REVERSE_RELEASE_CFG: &str = "
+(defsrc a b c)
+(deflayer base
+  (multi (roll t1 lctl) reverse-release-order)
+  (multi (roll t1 lsft) reverse-release-order)
+  c)
+";
+
+#[test]
+fn roll_reverse_release_order() {
+    // Releasing a outputs nothing because lctl is kept.
+    // Releasing b ends the group: the last pressed key is released first.
+    let result = simulate(
+        REVERSE_RELEASE_CFG,
+        "d:a t:10 d:b t:10 u:a t:10 d:c t:10 u:c t:10 u:b t:10",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LCtrl t:10ms dn:LShift t:20ms dn:C t:10ms up:C t:10ms up:LShift up:LCtrl",
+        result
+    );
+}
+
+#[test]
+fn roll_reverse_release_order_last_pressed_released_first() {
+    // The order follows the key presses, not which key ends the group.
+    let result = simulate(
+        REVERSE_RELEASE_CFG,
+        "d:a t:10 d:b t:10 u:b t:10 d:c t:10 u:c t:10 u:a t:10",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LCtrl t:10ms dn:LShift t:20ms dn:C t:10ms up:C t:10ms up:LShift up:LCtrl",
+        result
+    );
+}
+
+#[test]
+fn roll_one_key_in_two_tags() {
+    // a is in both groups. Each group keeps and ends only its own keys.
+    let result = simulate(
+        "(defsrc a b c d)
+         (deflayer base
+           (multi (roll t1 lctl) (roll t2 lalt)) (roll t1 XX) (roll t2 XX) d)",
+        "d:a t:10 d:b t:10 d:c t:10 u:a t:10 u:b t:10 d:d t:10 u:d t:10 u:c t:10 \
+         d:d t:10 u:d t:10",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LCtrl dn:LAlt t:40ms up:LCtrl t:10ms dn:D t:10ms up:D t:10ms up:LAlt t:10ms \
+         dn:D t:10ms up:D",
+        result
+    );
+}
+
+#[test]
+fn roll_one_key_twice_in_same_tag() {
+    let result = simulate(
+        "(defsrc a b)
+         (deflayer base (multi (roll t lctl) (roll t lalt)) (roll t lsft))",
+        "d:a t:10 d:b t:10 u:a t:10 u:b t:10 d:b t:10 u:b t:10",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LCtrl dn:LAlt t:10ms dn:LShift t:20ms up:LCtrl up:LAlt up:LShift t:10ms \
+         dn:LShift t:10ms up:LShift",
+        result
+    );
+}

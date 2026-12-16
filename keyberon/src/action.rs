@@ -244,8 +244,9 @@ where
     pub action: &'a Action<'a, T>,
 }
 
-/// Defines the maximum number of roll keys that can be held or kept active at once.
-pub const ROLL_MAX_ACTIVE: usize = 16;
+/// Defines the maximum number of roll keys, and of key and layer states activated by them,
+/// that can be tracked at once.
+pub const ROLL_MAX_ACTIVE: usize = 32;
 
 /// Define tap dance behaviour.
 #[derive(Debug, Clone, Copy, PartialEq)]
