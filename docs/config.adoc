@@ -2837,6 +2837,7 @@ and send one or more keys.
 After the `unmod` key is released, the released modifiers are pressed again.
 The affected modifiers are: `lsft,rsft,lctl,rctl,lmet,rmet,lalt,ralt`.
 
+[[unshift]]
 A variant of `unmod` is `unshift` or `un⇧`.
 This action only releases the `lsft,rsft` keys.
 This can be useful for forcing unshifted keys while AltGr is still held.
@@ -3059,8 +3060,8 @@ Currently supported on macOS only.
 
 | `cmd-exit`
 | Requires a binary compiled with `cmd` enabled.
-| Evaluates to true if the process exit code of the most recent `init-cmd` matches `$exit-code`.
-  The `$exit-code` parameter must be a 32 bit signed integer.
+Evaluates to true if the process exit code of the most recent `init-cmd` matches `$exit-code`.
+The `$exit-code` parameter must be a 32 bit signed integer.
 |===
 
 .Syntax of optional `switch` argument `init-cmd`:
@@ -3484,7 +3485,7 @@ chorded lists are supported. Other actions are not supported.
 === push-msg
 
 NOTE: This action requires the TCP server to be enabled via the
-<<args-port,`-p` / `--port`>> command line argument.
+<<args-tcp,`-p` / `--port`>> command line argument.
 If used without the TCP server enabled, a warning will be logged
 and the action will have no effect.
 
@@ -5315,7 +5316,7 @@ Device names that do not exist in the list will be ignored.
 
 Device paths are not supported by this option; instead use the device names
 as output by Kanata during startup.  Launch Kanata with a
-<<minimal-configuration,minimal configuration>> (any use of a `linux-dev*`
+<<minimal-config,minimal configuration>> (any use of a `linux-dev*`
 option may hide devices) and look for lines beginning with "registering":
 
 ----
@@ -5653,7 +5654,7 @@ Without these workarounds,
 within <<process-unmapped-keys,`defcfg`>> you should use
 `process-unmapped-keys (all-except lctl ralt))` or `process-unmapped-keys no`
 **and** also omit both `ralt` and `lctl` from `defsrc`
-and any <<deflayermap,`deflayermap`>> `$input` position.
+and any <<_deflayermap,`deflayermap`>> `$input` position.
 
 .Example:
 [source]
@@ -6750,7 +6751,7 @@ to read about how chords in sequences behave.
 [[input-chords]]
 === Input chords
 
-Not to be confused with <<output-chords-combos,output chords>>, `+chord+`
+Not to be confused with <<output-chordscombos,output chords>>, `+chord+`
 actions allow you to perform various actions based on which specific combination
 of input keys are pressed together. Such an unordered combination of keys
 is called a "chord". Each chord can perform a different action, allowing you
