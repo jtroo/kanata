@@ -6113,7 +6113,7 @@ kanata msg -p 7070 event-stream | jq -c 'select(.LayerChange)'
 | Reload the configuration file at a zero-based index of the `--cfg` list.
 
 | `reload-file <PATH> [--skip-wait]`
-| Reload a configuration file. Relative paths are resolved by the kanata process.
+| Reload a configuration file passed with `--cfg`. Relative paths are resolved by the kanata process.
 
 | `event-stream`
 | Print every message from kanata as a JSON line until the connection closes, then exit with a non-zero code.
@@ -6227,7 +6227,7 @@ This is the TCP equivalent of the <<set-mouse>> keyboard action.
 | Load configuration file at the specified index (0-based).
 
 | `{"ReloadFile":{"path":"/path/to/config.kbd"}}`
-| Load a specific configuration file by path.
+| Load a configuration file passed with `--cfg`, by path.
 |===
 
 All reload commands support optional `wait` and `timeout_ms` fields for synchronous confirmation:

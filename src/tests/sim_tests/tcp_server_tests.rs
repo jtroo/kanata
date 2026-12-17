@@ -313,3 +313,20 @@ fn send_push_msg_and_reload(notification_tx: &SyncSender<ServerMessage>) {
         })
         .expect("send config reload");
 }
+
+#[test]
+fn reload_file_only_accepts_cfg_paths() {
+    let _lk = crate::tests::cfg_parse_guard();
+    let mut k =
+        Kanata::new_from_str("(defsrc a)(deflayer base a)", Default::default()).expect("parse cfg");
+    k.cfg_paths = vec!["./cfg_samples/minimal.kbd".into()];
+    let reload_file = |path: &str| ClientMessage::ReloadFile {
+        path: path.into(),
+        wait: None,
+        timeout_ms: None,
+    };
+    k.handle_client_command(reload_file("cfg_samples/minimal.kbd"))
+        .expect("path passed with --cfg is accepted");
+    k.handle_client_command(reload_file("cfg_samples/kanata.kbd"))
+        .expect_err("path not passed with --cfg is refused");
+}
