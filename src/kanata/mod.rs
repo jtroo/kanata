@@ -2413,7 +2413,16 @@ impl Kanata {
                 Ok(())
             }
             ClientMessage::ReloadNum { index, .. } => self.request_live_reload_num(index),
-            ClientMessage::ReloadFile { path, .. } => self.request_live_reload_file(path),
+            ClientMessage::ReloadFile { path, .. } => {
+                let canonical = std::fs::canonicalize(&path).ok();
+                let index = self.cfg_paths.iter().position(|p| {
+                    canonical.is_some() && std::fs::canonicalize(p).ok() == canonical
+                });
+                match index {
+                    Some(index) => self.request_live_reload_num(index),
+                    None => bail!("ReloadFile only accepts files passed with --cfg: {path}"),
+                }
+            }
             _ => {
                 // For non-reload commands, we don't validate here - they're handled directly in tcp_server
                 Ok(())
