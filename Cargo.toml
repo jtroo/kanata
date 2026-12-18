@@ -18,7 +18,7 @@ resolver = "2"
 
 [package]
 name = "kanata"
-version = "1.13.0-prerelease-2"
+version = "1.13.0"
 authors = ["jtroo <j.andreitabs@gmail.com>"]
 description = "Multi-layer keyboard customization"
 keywords = ["keyboard", "layout", "remapping"]
@@ -56,9 +56,9 @@ serde_json = { version = "1", features = ["std"], default-features = false, opti
 time = "0.3.47"
 web-time = "1.1.0"
 
-kanata-keyberon = { path = "keyberon", version = "1.1130.0" }
-kanata-parser =   { path = "parser", version = "1.1130.0" }
-kanata-tcp-protocol = { path = "tcp_protocol", version = "1.1130.0" }
+kanata-keyberon = { path = "keyberon", version = "1.1131.0" }
+kanata-parser =   { path = "parser", version = "1.1131.0" }
+kanata-tcp-protocol = { path = "tcp_protocol", version = "1.1131.0" }
 
 # Controller input. One crate covers evdev, IOKit and XInput, which is why
 # src/gamepad has no per-OS branches at all.
