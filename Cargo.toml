@@ -129,6 +129,7 @@ open = { version = "5", features = ["shellexecute-on-windows"], optional = true}
 
 [build-dependencies]
 embed-resource = { version = "2.4.2", optional = true }
+indoc = { version = "2.0.4", optional = true }
 regex = { version = "1.10.4", optional = true }
 
 [features]
