@@ -201,7 +201,7 @@ If you need help, please feel welcome to ask in the GitHub discussions.
 
   ;; macOS only: scroll through the Karabiner VirtualHIDDevice pointing device
   ;; instead of synthesized scroll events, so macOS handles the wheel like a
-  ;; physical one (scroll acceleration, zooming with a modifier and the wheel).
+  ;; physical one (e.g. zooming with a modifier and the wheel works).
   ;; Mouse wheel distances then use 120 as one notch, as on Linux and Windows.
   ;;
   ;; macos-mouse-wheel-hid yes

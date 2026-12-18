@@ -5710,9 +5710,8 @@ because the default enumeration always finds the built-in keyboard.
 
 By default, kanata scrolls on macOS with synthesized scroll events,
 and the distance of the mouse wheel actions is in lines.
-macOS does not apply its scroll acceleration to these events,
-and some features, such as zooming with a modifier key and the wheel
-(Accessibility), do not react to them.
+Some macOS features, such as zooming with a modifier key and the wheel
+(Accessibility), do not react to these events.
 
 With `macos-mouse-wheel-hid yes`, kanata scrolls through the
 Karabiner VirtualHIDDevice pointing device, as it does for mouse buttons,
@@ -5720,8 +5719,7 @@ so macOS handles the scrolling like a physical wheel.
 Distances then use the same unit as on Linux and Windows:
 120 is one notch, and a smaller distance is carried over
 until it adds up to a whole notch.
-How far one notch scrolls depends on the macOS scroll settings,
-and the direction follows the Natural scrolling setting, as with a physical wheel.
+The direction follows the Natural scrolling setting, as with a physical wheel.
 While the pointing device is not ready,
 kanata sends the same notches as synthesized scroll events, one line per notch.
 The option needs the DriverKit VirtualHIDDevice (macOS 11 or later);
