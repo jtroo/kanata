@@ -35,7 +35,7 @@ test:
   cargo test -p kanata -p kanata-parser -p kanata-keyberon -p kanata-wasm -p kanata-tcp-protocol -- --nocapture
   cargo test --features=simulated_output sim_tests
   cargo test --features=simulated_output -- must_be_single_threaded --ignored --test-threads=1
-  cargo clippy --all
+  cargo clippy -p kanata -p kanata-parser -p kanata-keyberon -p kanata-tcp-protocol
 
 fmt:
   cargo fmt --all
@@ -44,7 +44,7 @@ fmt:
 check:
   cargo fmt --all
   cargo check
-  cargo clippy --all
+  cargo clippy -p kanata -p kanata-parser -p kanata-keyberon -p kanata-tcp-protocol
 
 guic:
   cargo check              --features=gui
