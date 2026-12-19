@@ -47,6 +47,10 @@ impl<T> Debug for SequenceEvent<'_, T> {
     }
 }
 
+/// A custom tap-hold decision and whether to skip the timeout check.
+/// A decision includes a short label for clients that track activations.
+pub type HoldTapDecision = (Option<(WaitingAction, &'static str)>, bool);
+
 /// Behavior configuration of HoldTap.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
@@ -100,6 +104,8 @@ pub enum HoldTapConfig<'a> {
     /// except-keys` to handle presses even when the timeout has been reached.
     #[allow(clippy::type_complexity)]
     Custom(&'a (dyn Fn(QueuedIter, KCoord) -> (Option<WaitingAction>, bool) + Send + Sync)),
+    /// Like `Custom`, with a reason attached to each explicit decision.
+    CustomWithReason(&'a (dyn Fn(QueuedIter, KCoord) -> HoldTapDecision + Send + Sync)),
 }
 
 impl Debug for HoldTapConfig<'_> {
@@ -110,6 +116,7 @@ impl Debug for HoldTapConfig<'_> {
             HoldTapConfig::Order { .. } => f.write_str("Order"),
             HoldTapConfig::PermissiveHold => f.write_str("PermissiveHold"),
             HoldTapConfig::Custom(_) => f.write_str("Custom"),
+            HoldTapConfig::CustomWithReason(_) => f.write_str("CustomWithReason"),
         }
     }
 }

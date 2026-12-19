@@ -14,6 +14,98 @@ use kanata_tcp_protocol::{
 
 use crate::{Kanata, TcpServer};
 
+#[test]
+fn tap_hold_notifications_explain_the_decision() {
+    use super::{KeyEvent, KeyValue, SimTransform, str_to_oscode};
+    let _lk = crate::tests::cfg_parse_guard();
+
+    // Feed one input every 10 ms and check both the notification and the actual output.
+    #[rustfmt::skip]
+    let cases = [
+        ("tap-hold 0 200 a lctl", "d:a u:a", "release-before-timeout", 10, TAP_ACTIVATED),
+        ("tap-hold-order 200 0 a lctl", "d:a d:j u:j", "release-order", 20, HOLD_ACTIVATED),
+        ("tap-hold-order 200 0 a lctl", "d:a d:j u:a", "release-before-timeout", 20, TAP_ACTIVATED),
+        ("tap-hold-order 200 50 a lctl", "d:a d:j u:j u:a", "release-before-timeout", 30, TAP_ACTIVATED),
+        ("tap-hold 0 25 a lctl", "d:a", "timeout", 25, HOLD_ACTIVATED),
+        ("tap-hold-press 0 200 a lctl", "d:a d:j", "other-key-press", 10, HOLD_ACTIVATED),
+        ("tap-hold-release 0 200 a lctl", "d:a d:j u:j", "permissive-hold", 20, HOLD_ACTIVATED),
+        ("tap-hold-keys 0 200 a lctl (tap-on-press s)", "d:a d:s", "custom-tap-keys", 10, TAP_ACTIVATED),
+        ("tap-hold-keys 0 200 a lctl (hold-on-press j)", "d:a d:j", "custom-hold", 10, HOLD_ACTIVATED),
+        ("tap-hold-release-keys 0 200 a lctl (s)", "d:a d:s", "custom-tap-keys", 10, TAP_ACTIVATED),
+        ("tap-hold-release-tap-keys-release 0 200 a lctl (s) (j)", "d:a d:s", "custom-release-trigger", 10, TAP_ACTIVATED),
+        ("tap-hold-release-tap-keys-release 0 200 a lctl (s) (j)", "d:a d:j u:j", "custom-release-trigger", 20, TAP_ACTIVATED),
+        ("tap-hold-opposite-hand 200 a lctl (same-hand tap)", "d:a d:s", "same-hand-roll", 10, TAP_ACTIVATED),
+        ("tap-hold-opposite-hand 200 a lctl", "d:a d:j", "opposite-hand", 10, HOLD_ACTIVATED),
+        ("tap-hold-opposite-hand-release 200 a lctl", "d:a d:j u:j", "opposite-hand", 20, HOLD_ACTIVATED),
+        ("tap-hold-opposite-hand 200 a lctl (neutral-keys j) (neutral tap)", "d:a d:j", "neutral-key", 10, TAP_ACTIVATED),
+        ("tap-hold-opposite-hand 200 a lctl (unknown-hand hold)", "d:a d:k", "unknown-hand", 10, HOLD_ACTIVATED),
+        ("tap-hold 0 200 a lctl (require-prior-idle 150)", "d:s u:s d:a", "prior-idle", 20, TAP_ACTIVATED),
+    ];
+    for (action, inputs, reason, ms, kind) in cases {
+        let cfg = format!(
+            "(defcfg danger-tcp-allow-keylogging yes)
+            (defhands (left a s) (right j))
+            (defsrc a s j k)
+            (deflayer base ({action}) s j k)"
+        );
+        let mut k = Kanata::new_from_str(&cfg, Default::default()).unwrap();
+        let (tx, rx) = std::sync::mpsc::sync_channel(4);
+        let tx = Some(tx);
+        let mut inputs = inputs.split_whitespace();
+        for tick in 0..=ms {
+            if tick % 10 == 0
+                && let Some(input) = inputs.next()
+            {
+                let (dir, key) = input.split_once(':').unwrap();
+                let value = if dir == "d" {
+                    KeyValue::Press
+                } else {
+                    KeyValue::Release
+                };
+                k.handle_input_event(&KeyEvent::new(str_to_oscode(key).unwrap(), value))
+                    .unwrap();
+            }
+            k.tick_ms(1, &tx).unwrap();
+            if tick < ms {
+                assert!(rx.try_recv().is_err(), "early event for {action} at {tick}");
+            }
+        }
+        let event = rx.try_recv().expect(reason);
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({(kind): {"key":"a", "reason": reason}}),
+            "{action}"
+        );
+        assert!(rx.try_recv().is_err(), "{action}");
+        let output = k.kbd_out.outputs.events.join("\n").to_ascii();
+        let key = if kind == HOLD_ACTIVATED { "LCtrl" } else { "A" };
+        assert!(output.ends_with(&format!("dn:{key}")), "{action}: {output}");
+    }
+}
+
+#[test]
+fn tap_hold_decisions_are_private_by_default() {
+    let _lk = crate::tests::cfg_parse_guard();
+    let cfg = "(defsrc a) (deflayer base (tap-hold 0 10 a lctl))";
+    let mut k = Kanata::new_from_str(cfg, Default::default()).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(4);
+    let tx = Some(tx);
+    for value in [
+        super::KeyValue::Press,
+        super::KeyValue::Release,
+        super::KeyValue::Press,
+    ] {
+        k.handle_input_event(&super::KeyEvent::new(
+            crate::str_to_oscode("a").unwrap(),
+            value,
+        ))
+        .unwrap();
+        k.tick_ms(2, &tx).unwrap();
+    }
+    k.tick_ms(20, &tx).unwrap();
+    assert!(rx.try_recv().is_err());
+}
+
 fn notification_test_client() -> (
     TcpStream,
     BufReader<TcpStream>,
@@ -153,10 +245,16 @@ fn tcp_notifications_default_excludes_tap_hold_events() {
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
     notification_tx
-        .send(ServerMessage::HoldActivated { key: "a".into() })
+        .send(ServerMessage::HoldActivated {
+            key: "a".into(),
+            reason: Some("timeout".into()),
+        })
         .expect("send hold activation");
     notification_tx
-        .send(ServerMessage::TapActivated { key: "a".into() })
+        .send(ServerMessage::TapActivated {
+            key: "a".into(),
+            reason: Some("release-before-timeout".into()),
+        })
         .expect("send tap activation");
 
     let mut line = String::new();
@@ -177,10 +275,16 @@ fn tcp_notifications_can_be_disabled() {
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
     notification_tx
-        .send(ServerMessage::HoldActivated { key: "a".into() })
+        .send(ServerMessage::HoldActivated {
+            key: "a".into(),
+            reason: Some("timeout".into()),
+        })
         .expect("send hold activation");
     notification_tx
-        .send(ServerMessage::TapActivated { key: "a".into() })
+        .send(ServerMessage::TapActivated {
+            key: "a".into(),
+            reason: Some("release-before-timeout".into()),
+        })
         .expect("send tap activation");
     send_push_msg_and_reload(&notification_tx);
 
@@ -206,10 +310,16 @@ fn tcp_notifications_can_all_be_enabled() {
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
     notification_tx
-        .send(ServerMessage::HoldActivated { key: "a".into() })
+        .send(ServerMessage::HoldActivated {
+            key: "a".into(),
+            reason: Some("timeout".into()),
+        })
         .expect("send hold activation");
     notification_tx
-        .send(ServerMessage::TapActivated { key: "a".into() })
+        .send(ServerMessage::TapActivated {
+            key: "a".into(),
+            reason: Some("release-before-timeout".into()),
+        })
         .expect("send tap activation");
     send_push_msg_and_reload(&notification_tx);
 
@@ -222,6 +332,10 @@ fn tcp_notifications_can_all_be_enabled() {
     ] {
         let mut line = String::new();
         reader.read_line(&mut line).expect("notification");
+        if matches!(notification, HOLD_ACTIVATED | TAP_ACTIVATED) {
+            let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert!(json[notification]["reason"].is_string());
+        }
         assert!(
             line.contains(notification),
             "expected {notification}, got {line}"

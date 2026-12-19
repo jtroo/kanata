@@ -207,7 +207,7 @@ pub(super) fn parse_tap_hold_opposite_hand(
     let neutral_keys_static = s.a.sref_vec(neutral_keys);
 
     Ok(s.a.sref(Action::HoldTap(s.a.sref(HoldTapAction {
-        config: HoldTapConfig::Custom(custom_tap_hold_opposite_hand(
+        config: HoldTapConfig::CustomWithReason(custom_tap_hold_opposite_hand(
             hand_map,
             same_hand,
             neutral_behavior,
@@ -361,7 +361,7 @@ pub(super) fn parse_tap_hold_opposite_hand_release(
     let neutral_keys_static = s.a.sref_vec(neutral_keys);
 
     Ok(s.a.sref(Action::HoldTap(s.a.sref(HoldTapAction {
-        config: HoldTapConfig::Custom(custom_tap_hold_opposite_hand_release(
+        config: HoldTapConfig::CustomWithReason(custom_tap_hold_opposite_hand_release(
             hand_map,
             same_hand,
             neutral_behavior,
