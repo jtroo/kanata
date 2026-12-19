@@ -1275,8 +1275,8 @@ pub struct KbdOut {
     held_buttons: usize,
     /// `defcfg` `macos-mouse-wheel-hid`: scroll through the virtual HID
     /// pointing device, with distances in 1/120 notch.
-    mouse_wheel_hid: std::cell::Cell<bool>,
-    /// Wheel distance below one notch, for `mouse_wheel_hid`.
+    use_mouse_wheel_hid: std::cell::Cell<bool>,
+    /// Wheel distance below one notch, for `use_mouse_wheel_hid`.
     wheel_notches: WheelNotches,
 }
 
@@ -1368,13 +1368,13 @@ impl KbdOut {
             button_path: [None; BUTTON_INDEX_COUNT],
             driven_mouse_position: None,
             held_buttons: 0,
-            mouse_wheel_hid: std::cell::Cell::new(false),
+            use_mouse_wheel_hid: std::cell::Cell::new(false),
             wheel_notches: WheelNotches::default(),
         })
     }
 
     pub fn update_mouse_wheel_hid(&self, on: bool) {
-        self.mouse_wheel_hid.set(on);
+        self.use_mouse_wheel_hid.set(on);
     }
 
     fn write_caps_lock(&mut self, value: u64) -> Result<(), io::Error> {
@@ -1531,7 +1531,7 @@ impl KbdOut {
     /// scroll. While the pointing device is not ready, the same notches go out
     /// as CGEvent lines, so a config scrolls the same distance on both paths.
     pub fn scroll(&mut self, direction: MWheelDirection, distance: u16) -> Result<(), io::Error> {
-        if !self.mouse_wheel_hid.get() {
+        if !self.use_mouse_wheel_hid.get() {
             return Self::scroll_lines(direction, distance.into());
         }
         let notches = self.wheel_notches.add(direction, distance);
