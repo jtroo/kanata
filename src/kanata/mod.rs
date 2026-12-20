@@ -62,6 +62,8 @@ fn collect_and_sort_events(
 ))]
 use std::sync::mpsc::Sender as ASender;
 
+#[cfg(feature = "tcp_server")]
+use kanata_keyberon::action::HoldTapReason;
 use kanata_keyberon::action::ReleasableState;
 use kanata_keyberon::key_code::*;
 use kanata_keyberon::layout::{CustomEvent, Event, Layout, State};
@@ -440,6 +442,28 @@ pub(crate) static MAPPED_KEYS: Lazy<Mutex<cfg::MappedKeys>> =
     Lazy::new(|| Mutex::new(cfg::MappedKeys::default()));
 
 const LINUX_PERMISSIONS_ERROR: &str = "Failed to open the output uinput device. Make sure you added the user executing kanata to the 'uinput' group and that the 'uinput' group is configured correctly.\nSee for more detail: https://github.com/jtroo/kanata/blob/main/docs/setup-linux.md";
+
+#[cfg(feature = "tcp_server")]
+fn tap_hold_reason(reason: HoldTapReason) -> String {
+    use HoldTapReason::*;
+    match reason {
+        ReleaseBeforeTimeout => "release-before-timeout",
+        ReleaseAfterTimeout => "release-after-timeout",
+        Timeout => "timeout",
+        OtherKeyPress => "other-key-press",
+        PermissiveHold => "permissive-hold",
+        ReleaseOrder => "release-order",
+        PriorIdle => "prior-idle",
+        CustomTapKeys => "custom-tap-keys",
+        CustomHold => "custom-hold",
+        CustomReleaseTrigger => "custom-release-trigger",
+        OppositeHand => "opposite-hand",
+        SameHandRoll => "same-hand-roll",
+        NeutralKey => "neutral-key",
+        UnknownHand => "unknown-hand",
+    }
+    .to_owned()
+}
 
 impl Kanata {
     pub fn new(args: &ValidatedArgs) -> Result<Self> {
@@ -1510,7 +1534,7 @@ impl Kanata {
                 log::warn!("HoldActivated: key={key} coord={:?}", hold_info.coord);
                 match tx.try_send(ServerMessage::HoldActivated {
                     key,
-                    reason: hold_info.reason.map(str::to_owned),
+                    reason: hold_info.decision_reason.map(tap_hold_reason),
                 }) {
                     Ok(_) => {}
                     Err(error) => {
@@ -1526,7 +1550,7 @@ impl Kanata {
                 log::warn!("TapActivated: key={key} coord={:?}", tap_info.coord);
                 match tx.try_send(ServerMessage::TapActivated {
                     key,
-                    reason: tap_info.reason.map(str::to_owned),
+                    reason: tap_info.decision_reason.map(tap_hold_reason),
                 }) {
                     Ok(_) => {}
                     Err(error) => {

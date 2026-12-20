@@ -1,4 +1,4 @@
-use kanata_keyberon::action::HoldTapDecision;
+use kanata_keyberon::action::{HoldTapDecision, HoldTapReason};
 use kanata_keyberon::layout::{Event, KCoord, QueuedIter, REAL_KEY_ROW, WaitingAction};
 
 use crate::keys::OsCode;
@@ -41,6 +41,14 @@ pub(crate) enum DecisionBehavior {
 /// The function-trait object stored inside `HoldTapConfig::CustomWithReason`.
 pub(crate) type CustomTapHoldFn = dyn Fn(QueuedIter, KCoord) -> HoldTapDecision + Send + Sync;
 
+fn tap(reason: HoldTapReason) -> HoldTapDecision {
+    (Some((WaitingAction::Tap, reason)), false)
+}
+
+fn hold(reason: HoldTapReason) -> HoldTapDecision {
+    (Some((WaitingAction::Hold, reason)), false)
+}
+
 /// Returns a closure that can be used in `HoldTapConfig::CustomWithReason`, which will return early with a
 /// Tap action in the case that any of `keys` are pressed. Otherwise it behaves as
 /// `HoldTapConfig::PermissiveHold` would.
@@ -56,12 +64,12 @@ pub(crate) fn custom_tap_hold_release(
                     let (i, j) = q.event().coord();
                     // If any key matches the input, do a tap right away.
                     if i == REAL_KEY_ROW && keys.iter().copied().map(u16::from).any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Tap, "custom-tap-keys")), false);
+                        return tap(HoldTapReason::CustomTapKeys);
                     }
                     // Otherwise do the PermissiveHold algorithm.
                     let target = Event::Release(i, j);
                     if queued.clone().copied().any(|q| q.event() == target) {
-                        return (Some((WaitingAction::Hold, "permissive-hold")), false);
+                        return hold(HoldTapReason::PermissiveHold);
                     }
                 }
             }
@@ -99,7 +107,7 @@ pub(crate) fn custom_tap_hold_release_trigger_tap_release(
                     // If any pressed key matches the press list and has been released, do
                     // a tap right away.
                     if keys_press_trigger_tap.iter().copied().any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Tap, "custom-release-trigger")), false);
+                        return tap(HoldTapReason::CustomReleaseTrigger);
                     }
                     // If any pressed key matches the press-release list and has been released, do
                     // a tap right away.
@@ -110,13 +118,13 @@ pub(crate) fn custom_tap_hold_release_trigger_tap_release(
                     {
                         let target = Event::Release(i, j);
                         if queued.clone().copied().any(|q| q.event() == target) {
-                            return (Some((WaitingAction::Tap, "custom-release-trigger")), false);
+                            return tap(HoldTapReason::CustomReleaseTrigger);
                         }
                     }
                     // Otherwise do the PermissiveHold algorithm.
                     let target = Event::Release(i, j);
                     if queued.clone().copied().any(|q| q.event() == target) {
-                        return (Some((WaitingAction::Hold, "permissive-hold")), false);
+                        return hold(HoldTapReason::PermissiveHold);
                     }
                 }
             }
@@ -160,25 +168,25 @@ pub(crate) fn custom_tap_hold_keys(
                     }
                     // If key is in tap-on-press list, trigger tap immediately.
                     if keys_tap_on_press.iter().copied().any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Tap, "custom-tap-keys")), false);
+                        return tap(HoldTapReason::CustomTapKeys);
                     }
                     // If key is in hold-on-press list, trigger hold immediately.
                     if keys_hold_on_press.iter().copied().any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Hold, "custom-hold")), false);
+                        return hold(HoldTapReason::CustomHold);
                     }
                     // If key is in tap-on-press-release list and has been released,
                     // trigger tap.
                     if keys_tap_on_press_release.iter().copied().any(|j2| j2 == j) {
                         let target = Event::Release(i, j);
                         if queued.clone().copied().any(|q| q.event() == target) {
-                            return (Some((WaitingAction::Tap, "custom-tap-keys")), false);
+                            return tap(HoldTapReason::CustomTapKeys);
                         }
                     }
                     // Otherwise do the PermissiveHold algorithm:
                     // if another key was pressed and released, trigger hold.
                     let target = Event::Release(i, j);
                     if queued.clone().copied().any(|q| q.event() == target) {
-                        return (Some((WaitingAction::Hold, "permissive-hold")), false);
+                        return hold(HoldTapReason::PermissiveHold);
                     }
                 }
             }
@@ -196,7 +204,7 @@ pub(crate) fn custom_tap_hold_except(keys: &[OsCode], a: &Allocations) -> &'stat
                     let (_i, j) = q.event().coord();
                     // If any key matches the input, do a tap.
                     if keys.iter().copied().map(u16::from).any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Tap, "custom-tap-keys")), false);
+                        return tap(HoldTapReason::CustomTapKeys);
                     }
                     // Otherwise continue with default behavior
                     return (None, false);
@@ -223,7 +231,7 @@ pub(crate) fn custom_tap_hold_tap_keys(
                     let (_i, j) = q.event().coord();
                     // If any key matches the input, do a tap.
                     if keys.iter().copied().map(u16::from).any(|j2| j2 == j) {
-                        return (Some((WaitingAction::Tap, "custom-tap-keys")), false);
+                        return tap(HoldTapReason::CustomTapKeys);
                     }
                     // Otherwise continue with default behavior (no early hold activation)
                 }
@@ -261,10 +269,10 @@ pub(crate) fn custom_tap_hold_opposite_hand(
                     if neutral_keys.contains(&osc) {
                         match neutral_behavior {
                             DecisionBehavior::Tap => {
-                                return (Some((WaitingAction::Tap, "neutral-key")), false);
+                                return tap(HoldTapReason::NeutralKey);
                             }
                             DecisionBehavior::Hold => {
-                                return (Some((WaitingAction::Hold, "neutral-key")), false);
+                                return hold(HoldTapReason::NeutralKey);
                             }
                             DecisionBehavior::Ignore => continue,
                         }
@@ -275,14 +283,14 @@ pub(crate) fn custom_tap_hold_opposite_hand(
 
                 match (waiting_hand, pressed_hand) {
                     (Hand::Left, Hand::Right) | (Hand::Right, Hand::Left) => {
-                        return (Some((WaitingAction::Hold, "opposite-hand")), false);
+                        return hold(HoldTapReason::OppositeHand);
                     }
                     (Hand::Left, Hand::Left) | (Hand::Right, Hand::Right) => match same_hand {
                         DecisionBehavior::Tap => {
-                            return (Some((WaitingAction::Tap, "same-hand-roll")), false);
+                            return tap(HoldTapReason::SameHandRoll);
                         }
                         DecisionBehavior::Hold => {
-                            return (Some((WaitingAction::Hold, "same-hand-roll")), false);
+                            return hold(HoldTapReason::SameHandRoll);
                         }
                         DecisionBehavior::Ignore => continue,
                     },
@@ -290,10 +298,10 @@ pub(crate) fn custom_tap_hold_opposite_hand(
                         // At least one key is Neutral (not in defhands)
                         match unknown_hand {
                             DecisionBehavior::Tap => {
-                                return (Some((WaitingAction::Tap, "unknown-hand")), false);
+                                return tap(HoldTapReason::UnknownHand);
                             }
                             DecisionBehavior::Hold => {
-                                return (Some((WaitingAction::Hold, "unknown-hand")), false);
+                                return hold(HoldTapReason::UnknownHand);
                             }
                             DecisionBehavior::Ignore => continue,
                         }
@@ -346,10 +354,10 @@ pub(crate) fn custom_tap_hold_opposite_hand_release(
                         }
                         match neutral_behavior {
                             DecisionBehavior::Tap => {
-                                return (Some((WaitingAction::Tap, "neutral-key")), false);
+                                return tap(HoldTapReason::NeutralKey);
                             }
                             DecisionBehavior::Hold => {
-                                return (Some((WaitingAction::Hold, "neutral-key")), false);
+                                return hold(HoldTapReason::NeutralKey);
                             }
                             DecisionBehavior::Ignore => continue,
                         }
@@ -364,10 +372,10 @@ pub(crate) fn custom_tap_hold_opposite_hand_release(
                     // which would let a later opposite-hand release trigger Hold.
                     (Hand::Left, Hand::Left) | (Hand::Right, Hand::Right) => match same_hand {
                         DecisionBehavior::Tap => {
-                            return (Some((WaitingAction::Tap, "same-hand-roll")), false);
+                            return tap(HoldTapReason::SameHandRoll);
                         }
                         DecisionBehavior::Hold => {
-                            return (Some((WaitingAction::Hold, "same-hand-roll")), false);
+                            return hold(HoldTapReason::SameHandRoll);
                         }
                         DecisionBehavior::Ignore => continue,
                     },
@@ -377,7 +385,7 @@ pub(crate) fn custom_tap_hold_opposite_hand_release(
                         if !queued.clone().copied().any(|q| q.event() == release) {
                             continue;
                         }
-                        return (Some((WaitingAction::Hold, "opposite-hand")), false);
+                        return hold(HoldTapReason::OppositeHand);
                     }
                     _ => {
                         // At least one key is Neutral (not in defhands):
@@ -388,10 +396,10 @@ pub(crate) fn custom_tap_hold_opposite_hand_release(
                         }
                         match unknown_hand {
                             DecisionBehavior::Tap => {
-                                return (Some((WaitingAction::Tap, "unknown-hand")), false);
+                                return tap(HoldTapReason::UnknownHand);
                             }
                             DecisionBehavior::Hold => {
-                                return (Some((WaitingAction::Hold, "unknown-hand")), false);
+                                return hold(HoldTapReason::UnknownHand);
                             }
                             DecisionBehavior::Ignore => continue,
                         }

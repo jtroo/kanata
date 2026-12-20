@@ -47,9 +47,27 @@ impl<T> Debug for SequenceEvent<'_, T> {
     }
 }
 
+/// The rule that resolved a tap-hold key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldTapReason {
+    ReleaseBeforeTimeout,
+    ReleaseAfterTimeout,
+    Timeout,
+    OtherKeyPress,
+    PermissiveHold,
+    ReleaseOrder,
+    PriorIdle,
+    CustomTapKeys,
+    CustomHold,
+    CustomReleaseTrigger,
+    OppositeHand,
+    SameHandRoll,
+    NeutralKey,
+    UnknownHand,
+}
+
 /// A custom tap-hold decision and whether to skip the timeout check.
-/// A decision includes a short label for clients that track activations.
-pub type HoldTapDecision = (Option<(WaitingAction, &'static str)>, bool);
+pub type HoldTapDecision = (Option<(WaitingAction, HoldTapReason)>, bool);
 
 /// Behavior configuration of HoldTap.
 #[non_exhaustive]

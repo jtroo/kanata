@@ -528,7 +528,7 @@ pub struct WaitingState<'a, T: 'a + std::fmt::Debug> {
     layer_stack: LayerStack,
     prev_queue_len: QueueLen,
     #[cfg(feature = "tap_hold_tracker")]
-    reason: Option<&'static str>,
+    decision_reason: Option<HoldTapReason>,
 }
 
 /// Actions that can be triggered for a key configured for HoldTap.
@@ -592,11 +592,11 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
     fn resolve_tap_hold(
         &mut self,
         action: WaitingAction,
-        _reason: &'static str,
+        _decision_reason: HoldTapReason,
     ) -> Option<WaitingAction> {
         #[cfg(feature = "tap_hold_tracker")]
         {
-            self.reason = Some(_reason);
+            self.decision_reason = Some(_decision_reason);
         }
         Some(action)
     }
@@ -626,7 +626,8 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
                         continue;
                     }
                     if s.event.is_press() {
-                        return self.resolve_tap_hold(WaitingAction::Hold, "other-key-press");
+                        return self
+                            .resolve_tap_hold(WaitingAction::Hold, HoldTapReason::OtherKeyPress);
                     }
                 }
             }
@@ -655,7 +656,10 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
                         }
                         let target = Event::Release(i, j);
                         if queued.clone().any(|q| q.event == target) {
-                            return self.resolve_tap_hold(WaitingAction::Hold, "release-order");
+                            return self.resolve_tap_hold(
+                                WaitingAction::Hold,
+                                HoldTapReason::ReleaseOrder,
+                            );
                         }
                     }
                 }
@@ -673,7 +677,10 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
                     if q.event.is_press() {
                         let target = Event::Release(i, j);
                         if queued.clone().any(|q| q.event == target) {
-                            return self.resolve_tap_hold(WaitingAction::Hold, "permissive-hold");
+                            return self.resolve_tap_hold(
+                                WaitingAction::Hold,
+                                HoldTapReason::PermissiveHold,
+                            );
                         }
                     }
                 }
@@ -687,8 +694,8 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
             }
             HoldTapConfig::CustomWithReason(func) => {
                 let (decision, local_skip) = func(QueuedIter(queued.iter()), self.coord);
-                if let Some((action, reason)) = decision {
-                    return self.resolve_tap_hold(action, reason);
+                if let Some((action, decision_reason)) = decision {
+                    return self.resolve_tap_hold(action, decision_reason);
                 }
                 skip_timeout = local_skip;
             }
@@ -701,12 +708,12 @@ impl<'a, T: std::fmt::Debug> WaitingState<'a, T> {
             .find(|s| self.is_corresponding_release(&s.event))
         {
             if self.timeout >= self.delay.saturating_sub(since_release) {
-                self.resolve_tap_hold(WaitingAction::Tap, "release-before-timeout")
+                self.resolve_tap_hold(WaitingAction::Tap, HoldTapReason::ReleaseBeforeTimeout)
             } else {
-                self.resolve_tap_hold(WaitingAction::Timeout, "release-after-timeout")
+                self.resolve_tap_hold(WaitingAction::Timeout, HoldTapReason::ReleaseAfterTimeout)
             }
         } else if self.timeout == 0 && (!skip_timeout) {
-            self.resolve_tap_hold(WaitingAction::Timeout, "timeout")
+            self.resolve_tap_hold(WaitingAction::Timeout, HoldTapReason::Timeout)
         } else {
             None
         }
@@ -1461,7 +1468,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             let layer_stack = w.layer_stack.clone();
             #[cfg(feature = "tap_hold_tracker")]
             self.tap_hold_tracker
-                .set_hold_activated(coord, &w.config, w.reason);
+                .set_hold_activated(coord, &w.config, w.decision_reason);
             if idx < 0 {
                 self.waiting = None;
             } else {
@@ -1503,7 +1510,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             let layer_stack = w.layer_stack.clone();
             #[cfg(feature = "tap_hold_tracker")]
             self.tap_hold_tracker
-                .set_tap_activated(coord, &w.config, w.reason);
+                .set_tap_activated(coord, &w.config, w.decision_reason);
             if idx < 0 {
                 self.waiting = None;
             } else {
@@ -1602,7 +1609,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             let layer_stack = w.layer_stack.clone();
             #[cfg(feature = "tap_hold_tracker")]
             self.tap_hold_tracker
-                .set_hold_activated(coord, &w.config, w.reason);
+                .set_hold_activated(coord, &w.config, w.decision_reason);
             if idx < 0 {
                 self.waiting = None;
             } else {
@@ -2204,7 +2211,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                         self.tap_hold_tracker.set_tap_activated(
                             coord,
                             &WaitingConfig::<T>::HoldTap(*config),
-                            Some("prior-idle"),
+                            Some(HoldTapReason::PriorIdle),
                         );
                         let custom = self.do_action(
                             tap,
@@ -2241,7 +2248,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                         layer_stack: layer_stack.collect(),
                         prev_queue_len: QueueLen::MAX,
                         #[cfg(feature = "tap_hold_tracker")]
-                        reason: None,
+                        decision_reason: None,
                     };
                     if self.waiting.is_some() {
                         self.extra_waiting.push_back(waiting);
@@ -2328,7 +2335,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                             layer_stack: layer_stack.collect(),
                             prev_queue_len: QueueLen::MAX,
                             #[cfg(feature = "tap_hold_tracker")]
-                            reason: None,
+                            decision_reason: None,
                         });
                     }
                     TapDanceConfig::Eager => {
@@ -2380,7 +2387,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                     layer_stack: layer_stack.collect(),
                     prev_queue_len: QueueLen::MAX,
                     #[cfg(feature = "tap_hold_tracker")]
-                    reason: None,
+                    decision_reason: None,
                 });
             }
             &KeyCode(keycode) => {
@@ -5568,7 +5575,7 @@ mod test {
             .take_hold_activated()
             .expect("hold_activated should be set");
         assert_eq!(info.coord, (0, 0));
-        assert_eq!(info.reason, Some("timeout"));
+        assert_eq!(info.decision_reason, Some(HoldTapReason::Timeout));
         assert!(layout.tap_hold_tracker.take_hold_activated().is_none());
     }
 
@@ -5603,7 +5610,10 @@ mod test {
             .take_tap_activated()
             .expect("tap_activated should be set");
         assert_eq!(info.coord, (0, 0));
-        assert_eq!(info.reason, Some("release-before-timeout"));
+        assert_eq!(
+            info.decision_reason,
+            Some(HoldTapReason::ReleaseBeforeTimeout)
+        );
         assert!(layout.tap_hold_tracker.take_tap_activated().is_none());
     }
 
@@ -5640,7 +5650,7 @@ mod test {
             .take_hold_activated()
             .expect("hold_activated should be set via waiting_into_hold");
         assert_eq!(info.coord, (0, 0));
-        assert_eq!(info.reason, Some("permissive-hold"));
+        assert_eq!(info.decision_reason, Some(HoldTapReason::PermissiveHold));
         assert!(layout.tap_hold_tracker.take_tap_activated().is_none());
     }
 
@@ -5675,7 +5685,7 @@ mod test {
             .take_hold_activated()
             .expect("hold_activated should be set via waiting_into_hold");
         assert_eq!(info.coord, (0, 0));
-        assert_eq!(info.reason, Some("other-key-press"));
+        assert_eq!(info.decision_reason, Some(HoldTapReason::OtherKeyPress));
         assert!(layout.tap_hold_tracker.take_tap_activated().is_none());
     }
 

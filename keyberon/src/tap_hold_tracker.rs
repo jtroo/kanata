@@ -5,27 +5,31 @@
 //! can relay it over the network.  When the feature is disabled the tracker is
 //! a zero-sized no-op and all getters return `None`.
 
+use crate::action::HoldTapReason;
+use crate::layout::KCoord;
+
+/// Information about a tap-hold key that just transitioned to hold state.
+#[derive(Debug, Clone, Copy)]
+pub struct HoldActivatedInfo {
+    /// The key coordinate (row, column).
+    pub coord: KCoord,
+    /// The decision that triggered this activation, if known.
+    pub decision_reason: Option<HoldTapReason>,
+}
+
+/// Information about a tap-hold key that just triggered its tap action.
+#[derive(Debug, Clone, Copy)]
+pub struct TapActivatedInfo {
+    /// The key coordinate (row, column).
+    pub coord: KCoord,
+    /// The decision that triggered this activation, if known.
+    pub decision_reason: Option<HoldTapReason>,
+}
+
 #[cfg(feature = "tap_hold_tracker")]
 mod inner {
-    use crate::layout::{KCoord, WaitingConfig};
-
-    /// Information about a tap-hold key that just transitioned to hold state.
-    #[derive(Debug, Clone, Copy)]
-    pub struct HoldActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-        /// The decision that triggered this activation, if known.
-        pub reason: Option<&'static str>,
-    }
-
-    /// Information about a tap-hold key that just triggered its tap action.
-    #[derive(Debug, Clone, Copy)]
-    pub struct TapActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-        /// The decision that triggered this activation, if known.
-        pub reason: Option<&'static str>,
-    }
+    use super::*;
+    use crate::layout::WaitingConfig;
 
     /// Records the most recent tap-hold activation event.
     #[derive(Debug, Default)]
@@ -39,10 +43,13 @@ mod inner {
             &mut self,
             coord: KCoord,
             config: &WaitingConfig<'a, T>,
-            reason: Option<&'static str>,
+            decision_reason: Option<HoldTapReason>,
         ) {
             if matches!(config, WaitingConfig::HoldTap(..)) {
-                self.hold_activated = Some(HoldActivatedInfo { coord, reason });
+                self.hold_activated = Some(HoldActivatedInfo {
+                    coord,
+                    decision_reason,
+                });
             }
         }
 
@@ -50,10 +57,13 @@ mod inner {
             &mut self,
             coord: KCoord,
             config: &WaitingConfig<'a, T>,
-            reason: Option<&'static str>,
+            decision_reason: Option<HoldTapReason>,
         ) {
             if matches!(config, WaitingConfig::HoldTap(..)) {
-                self.tap_activated = Some(TapActivatedInfo { coord, reason });
+                self.tap_activated = Some(TapActivatedInfo {
+                    coord,
+                    decision_reason,
+                });
             }
         }
 
@@ -69,25 +79,7 @@ mod inner {
 
 #[cfg(not(feature = "tap_hold_tracker"))]
 mod inner {
-    use crate::layout::KCoord;
-
-    /// Stub: no coordinate data stored when the feature is disabled.
-    #[derive(Debug, Clone, Copy)]
-    pub struct HoldActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-        /// The decision that triggered this activation, if known.
-        pub reason: Option<&'static str>,
-    }
-
-    /// Stub: no coordinate data stored when the feature is disabled.
-    #[derive(Debug, Clone, Copy)]
-    pub struct TapActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-        /// The decision that triggered this activation, if known.
-        pub reason: Option<&'static str>,
-    }
+    use super::{HoldActivatedInfo, TapActivatedInfo};
 
     /// Zero-sized no-op tracker when the feature is disabled.
     #[derive(Debug, Default)]
@@ -106,4 +98,4 @@ mod inner {
     }
 }
 
-pub use inner::*;
+pub use inner::TapHoldTracker;
