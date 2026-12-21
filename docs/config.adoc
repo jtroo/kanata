@@ -1521,6 +1521,10 @@ once installed still requires a restart.
 Mouse input on macOS requires Accessibility or Input Monitoring
 permission in System Settings > Privacy & Security.
 
+NOTE: On macOS, as on Windows, kanata does not remap mouse wheel events
+that a program posts as synthesized events, e.g. kanata itself
+or a scrolling utility.
+
 **Description**
 
 The mouse wheel actions are:

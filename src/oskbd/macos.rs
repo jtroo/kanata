@@ -2151,13 +2151,19 @@ impl TryFrom<(CGEventType, i64)> for KeyEvent {
     }
 }
 
-/// Decode a `ScrollWheel` `CGEvent` into a kanata `KeyEvent`. A scroll event
-/// may carry both axes simultaneously (diagonal scroll on a trackpad); we
+/// Decode a `ScrollWheel` `CGEvent` into a kanata `KeyEvent`, or `None` if
+/// the event passes through (see `is_remappable_scroll`). A scroll event
+/// may carry both axes simultaneously (diagonal scroll); we
 /// pick the dominant axis with vertical winning ties, matching how Linux
 /// processes one `REL_WHEEL`/`REL_HWHEEL` at a time. The axis/sign convention
 /// mirrors `OsKbdOut::scroll`.
 fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
     use OsCode::*;
+    if !is_remappable_scroll(
+        event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID),
+    ) {
+        return None;
+    }
     let dy = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1);
     let dx = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2);
     let code = if dy.abs() >= dx.abs() {
@@ -2174,6 +2180,17 @@ fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
         }
     };
     Some(KeyEvent::new(code, KeyValue::Tap))
+}
+
+/// Whether the mouse tap may remap a scroll event with these fields.
+///
+/// Synthesized events pass through, as injected events do in the Windows
+/// mouse hook: hardware events carry source process ID 0, events posted with
+/// `CGEventPost` carry the ID of the posting process (measured on macOS
+/// 27.3). This includes kanata's own scroll output, which would otherwise be
+/// captured and sent again in an endless loop (#2274).
+fn is_remappable_scroll(source_pid: i64) -> bool {
+    source_pid == 0
 }
 
 /// Start a CGEventTap on a background thread to intercept mouse button events
@@ -2530,6 +2547,21 @@ pub fn ensure_mouse_listener_installed_after_reload() {
     };
     let mapped = crate::kanata::MAPPED_KEYS.lock();
     let _ = start_mouse_listener(tx, &mapped, mmk, emb);
+}
+
+#[cfg(test)]
+mod scroll_event_tests {
+    use super::*;
+
+    #[test]
+    fn hardware_scroll_is_remappable() {
+        assert!(is_remappable_scroll(0));
+    }
+
+    #[test]
+    fn synthesized_scroll_passes_through() {
+        assert!(!is_remappable_scroll(4242));
+    }
 }
 
 #[cfg(all(test, not(feature = "simulated_output"), not(feature = "passthru_ahk")))]
