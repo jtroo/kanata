@@ -5729,6 +5729,16 @@ until it adds up to a whole notch.
 The direction follows the Natural scrolling setting, as with a physical wheel.
 While the pointing device is not ready,
 kanata sends the same notches as synthesized scroll events, one line per notch.
+It does the same while `mwu`, `mwd`, `mwl` or `mwr` are mapped as input
+(in `defsrc` or `deflayermap`):
+the mouse event tap cannot tell scrolling through the pointing device
+apart from a physical wheel and would capture it again.
+The option then only sets the distance unit;
+the scrolling does not get the handling of a physical wheel,
+e.g. its acceleration or zooming with a modifier key,
+and it does not follow the Natural scrolling setting:
+with Natural scrolling turned off, the `mwheel-*` and `mwheel-accel-*` actions
+scroll opposite to the pointing device.
 The option needs the DriverKit VirtualHIDDevice (macOS 11 or later);
 on older macOS versions, the wheel output is lost, as mouse buttons
 through the pointing device are.

@@ -96,6 +96,18 @@ const MOUSE_OSCODES: [OsCode; 9] = [
     OsCode::MouseWheelRight,
 ];
 
+/// Mouse wheel `OsCode`s, the wheel part of `MOUSE_OSCODES`.
+const WHEEL_OSCODES: [OsCode; 4] = [
+    OsCode::MouseWheelUp,
+    OsCode::MouseWheelDown,
+    OsCode::MouseWheelLeft,
+    OsCode::MouseWheelRight,
+];
+
+/// Set once `is_wheel_input_captured` has logged that scrolling falls back to
+/// CGEvent.
+static HAS_LOGGED_WHEEL_HID_FALLBACK: AtomicBool = AtomicBool::new(false);
+
 /// Sender stashed by the first `start_mouse_listener` call so that
 /// `ensure_mouse_listener_installed_after_reload` can install the tap on a
 /// later live reload without needing the original `event_loop` context.
@@ -1528,8 +1540,9 @@ impl KbdOut {
     /// With the option, whole notches go through the Karabiner VirtualHIDDevice
     /// pointing device, as mouse buttons do, so macOS handles them like a
     /// physical wheel; what is left below a notch is carried to the next
-    /// scroll. While the pointing device is not ready, the same notches go out
-    /// as CGEvent lines, so a config scrolls the same distance on both paths.
+    /// scroll. While the pointing device is not ready, or while the mouse tap
+    /// captures wheel input, the same notches go out as CGEvent lines, so a
+    /// config scrolls the same distance on both paths.
     pub fn scroll(&mut self, direction: MWheelDirection, distance: u16) -> Result<(), io::Error> {
         if !self.use_mouse_wheel_hid.get() {
             return Self::scroll_lines(direction, distance.into());
@@ -1538,7 +1551,7 @@ impl KbdOut {
         if notches == 0 {
             return Ok(());
         }
-        if !is_pointing_ready() {
+        if !is_pointing_ready() || is_wheel_input_captured() {
             return Self::scroll_lines(direction, notches.unsigned_abs().into());
         }
         // HID wheel values: positive = up (away from the user) or right.
@@ -2183,6 +2196,32 @@ fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
     Some(KeyEvent::new(code, KeyValue::Tap))
 }
 
+/// Whether the mouse tap captures wheel input, i.e. wheel keys are mapped as
+/// input (`defsrc` or `deflayermap`).
+///
+/// Scrolling through the virtual HID device reaches the tap like a physical
+/// wheel, with nothing to tell it apart, so the tap would capture it again
+/// (#2274), endlessly when a wheel key maps back to wheel output.
+/// `KbdOut::scroll` then uses CGEvent instead, which the tap lets through as
+/// a synthesized event. Logs this once.
+fn is_wheel_input_captured() -> bool {
+    if !MOUSE_TAP_INSTALLED.load(Ordering::Acquire) {
+        return false;
+    }
+    let is_captured = has_wheel_keys(&crate::kanata::MAPPED_KEYS.lock());
+    if is_captured && !HAS_LOGGED_WHEEL_HID_FALLBACK.swap(true, Ordering::Relaxed) {
+        log::info!(
+            "macos-mouse-wheel-hid: wheel keys are mapped as input; \
+             scrolling with CGEvent instead of the virtual HID device"
+        );
+    }
+    is_captured
+}
+
+fn has_wheel_keys(mapped_keys: &MappedKeys) -> bool {
+    WHEEL_OSCODES.iter().any(|code| mapped_keys.contains(code))
+}
+
 /// Whether the mouse tap may remap a scroll event with these fields.
 ///
 /// Synthesized events pass through, as injected events do in the Windows
@@ -2571,6 +2610,16 @@ mod scroll_event_tests {
     #[test]
     fn continuous_scroll_passes_through() {
         assert!(!is_remappable_scroll(0, true));
+    }
+
+    #[test]
+    fn any_mapped_wheel_key_counts_as_wheel_input() {
+        let mut mapped_keys = MappedKeys::default();
+        mapped_keys.insert(OsCode::KEY_A);
+        mapped_keys.insert(OsCode::BTN_LEFT);
+        assert!(!has_wheel_keys(&mapped_keys));
+        mapped_keys.insert(OsCode::MouseWheelLeft);
+        assert!(has_wheel_keys(&mapped_keys));
     }
 }
 
