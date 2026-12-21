@@ -1524,6 +1524,9 @@ permission in System Settings > Privacy & Security.
 NOTE: On macOS, as on Windows, kanata does not remap mouse wheel events
 that a program posts as synthesized events, e.g. kanata itself
 or a scrolling utility.
+Continuous scrolling, e.g. from a trackpad, is not remapped either
+and always passes through,
+just as on Linux, where kanata does not see trackpad scrolling as wheel input.
 
 **Description**
 

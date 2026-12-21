@@ -2161,6 +2161,7 @@ fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
     use OsCode::*;
     if !is_remappable_scroll(
         event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID),
+        event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0,
     ) {
         return None;
     }
@@ -2189,8 +2190,12 @@ fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
 /// `CGEventPost` carry the ID of the posting process (measured on macOS
 /// 27.3). This includes kanata's own scroll output, which would otherwise be
 /// captured and sent again in an endless loop (#2274).
-fn is_remappable_scroll(source_pid: i64) -> bool {
-    source_pid == 0
+///
+/// Continuous scrolling, e.g. from a trackpad, passes through as well: it
+/// has no notches, and on Linux kanata does not see trackpad scrolling as
+/// wheel input either.
+fn is_remappable_scroll(source_pid: i64, is_continuous: bool) -> bool {
+    source_pid == 0 && !is_continuous
 }
 
 /// Start a CGEventTap on a background thread to intercept mouse button events
@@ -2555,12 +2560,17 @@ mod scroll_event_tests {
 
     #[test]
     fn hardware_scroll_is_remappable() {
-        assert!(is_remappable_scroll(0));
+        assert!(is_remappable_scroll(0, false));
     }
 
     #[test]
     fn synthesized_scroll_passes_through() {
-        assert!(!is_remappable_scroll(4242));
+        assert!(!is_remappable_scroll(4242, false));
+    }
+
+    #[test]
+    fn continuous_scroll_passes_through() {
+        assert!(!is_remappable_scroll(0, true));
     }
 }
 
