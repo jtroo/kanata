@@ -51,6 +51,7 @@ use chord_v1::*;
 mod clipboard;
 use clipboard::*;
 mod cmd;
+pub use cmd::BlockingCmdGuard;
 use cmd::*;
 mod custom_tap_hold;
 use custom_tap_hold::*;

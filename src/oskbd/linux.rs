@@ -20,6 +20,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 mod device_scanner;
 use device_scanner::{DeviceScanner, ScanRequest};
@@ -148,12 +149,13 @@ impl KbdIn {
         Ok(())
     }
 
-    pub fn read(&mut self) -> Result<Vec<InputEvent>, io::Error> {
+    /// Waits for input events. With a timeout, returns no events if none arrive in time.
+    pub fn read(&mut self, timeout: Option<Duration>) -> Result<Vec<InputEvent>, io::Error> {
         let mut input_events = vec![];
         loop {
             log::trace!("polling");
 
-            if let Err(e) = self.poll.poll(&mut self.events, None) {
+            if let Err(e) = self.poll.poll(&mut self.events, timeout) {
                 log::error!("failed poll: {:?}", e);
                 return Ok(vec![]);
             }
@@ -212,7 +214,7 @@ impl KbdIn {
             if do_register {
                 self.register_scanned_devices();
             }
-            if !input_events.is_empty() {
+            if !input_events.is_empty() || timeout.is_some() {
                 return Ok(input_events);
             }
         }

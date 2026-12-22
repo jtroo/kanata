@@ -7,8 +7,10 @@ use crate::kanata::debounce::debounce::{Debounce, create_debounce_algorithm};
 use crate::kanata::millisecond_counting::count_ms_elapsed;
 use anyhow::{Result, anyhow, bail};
 use evdev::{EventSummary, InputEvent, RelativeAxisCode};
+use kanata_parser::cfg::BlockingCmdGuard;
 use log::info;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
+use std::collections::VecDeque;
 use std::convert::TryFrom;
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender as Sender;
@@ -34,7 +36,7 @@ impl Kanata {
 
         let allow_hardware_repeat = k.allow_hardware_repeat;
         let mouse_movement_key = k.mouse_movement_key.clone();
-        let mut kbd_in = match KbdIn::new(
+        let kbd_in = match KbdIn::new(
             &k.kbd_in_paths,
             k.continue_if_no_devices,
             k.include_names.clone(),
@@ -52,12 +54,19 @@ impl Kanata {
         Kanata::set_repeat_rate(k.x11_repeat_rate)?;
         drop(k);
 
+        let mut input = InputReader {
+            kbd_in,
+            buffered: VecDeque::new(),
+        };
         loop {
-            let events = kbd_in.read().map_err(|e| anyhow!("failed read: {}", e))?;
+            let events = input.next_events()?;
             log::trace!("event count: {}\nevents:\n{events:?}", events.len());
 
             for in_event in events.iter().copied() {
-                if let Some(ms_mvmt_key) = *mouse_movement_key.lock()
+                // For buffered mouse movement, one tap at the end is enough. Sending one for each
+                // event could fill up the channel.
+                if input.buffered.is_empty()
+                    && let Some(ms_mvmt_key) = *mouse_movement_key.lock()
                     && let EventSummary::RelativeAxis(_, _, _) = in_event.destructure()
                 {
                     let fake_event = KeyEvent::new(ms_mvmt_key, KeyValue::Tap);
@@ -70,7 +79,7 @@ impl Kanata {
                     Ok(ev) => ev,
                     _ => {
                         // Pass-through non-key and non-scroll events
-                        let mut kanata = kanata.lock();
+                        let mut kanata = input.lock(&kanata)?;
                         #[cfg(not(feature = "simulated_output"))]
                         kanata
                             .kbd_out
@@ -80,15 +89,13 @@ impl Kanata {
                     }
                 };
 
-                check_for_exit(&key_event);
-
                 if key_event.value == KeyValue::Repeat && !allow_hardware_repeat {
                     continue;
                 }
 
                 if key_event.value == KeyValue::Tap {
                     // Scroll event for sure. Only scroll events produce Tap.
-                    if !handle_scroll(&kanata, in_event, key_event.code, &events)? {
+                    if !handle_scroll(&kanata, &mut input, in_event, key_event.code, &events)? {
                         continue;
                     }
                 }
@@ -102,7 +109,7 @@ impl Kanata {
                             bail!("failed to send on channel: {}", e)
                         }
                     }
-                    _ => forward_key_event(&kanata, key_event, Some(in_event), &tx)?,
+                    _ => forward_key_event(|| input.lock(&kanata), key_event, Some(in_event), &tx)?,
                 }
             }
         }
@@ -144,10 +151,66 @@ impl Kanata {
     }
 }
 
+/// Reads input events, and buffers them while a blocking cmd holds the kanata lock so that the
+/// force exit key combination still works.
+struct InputReader {
+    kbd_in: KbdIn,
+    buffered: VecDeque<Vec<InputEvent>>,
+}
+
+impl InputReader {
+    /// Returns the oldest buffered events if there are any, otherwise waits for new ones.
+    fn next_events(&mut self) -> Result<Vec<InputEvent>> {
+        let Some(events) = self.buffered.pop_front() else {
+            return self.read(None);
+        };
+        // Pace key events so that they do not fill up the processing loop's channel, and so that
+        // mapped keys are output before any unmapped keys that follow them.
+        if events.iter().any(|ev| KeyEvent::try_from(*ev).is_ok()) {
+            self.buffer_events(Duration::from_millis(5))?;
+        }
+        Ok(events)
+    }
+
+    /// Locks kanata without getting stuck behind a blocking cmd.
+    fn lock<'a>(&mut self, kanata: &'a Mutex<Kanata>) -> Result<MutexGuard<'a, Kanata>> {
+        const POLL_INTERVAL: Duration = Duration::from_millis(10);
+        loop {
+            if BlockingCmdGuard::is_active() {
+                self.buffer_events(POLL_INTERVAL)?;
+            } else if let Some(k) = kanata.try_lock_for(POLL_INTERVAL) {
+                // The timeout covers a cmd that starts after the check above.
+                return Ok(k);
+            }
+        }
+    }
+
+    fn buffer_events(&mut self, timeout: Duration) -> Result<()> {
+        let events = self.read(Some(timeout))?;
+        if !events.is_empty() {
+            self.buffered.push_back(events);
+        }
+        Ok(())
+    }
+
+    /// Every event passes through here once, so this is where the exit combination is checked.
+    fn read(&mut self, timeout: Option<Duration>) -> Result<Vec<InputEvent>> {
+        let events = self
+            .kbd_in
+            .read(timeout)
+            .map_err(|e| anyhow!("failed read: {}", e))?;
+        for key_event in events.iter().filter_map(|ev| KeyEvent::try_from(*ev).ok()) {
+            check_for_exit(&key_event);
+        }
+        Ok(events)
+    }
+}
+
 /// Returns true if the scroll event should be sent to the processing loop, otherwise returns
 /// false.
 fn handle_scroll(
     kanata: &Mutex<Kanata>,
+    input: &mut InputReader,
     in_event: InputEvent,
     code: OsCode,
     all_events: &[InputEvent],
@@ -171,7 +234,7 @@ fn handle_scroll(
                     // However, if this is a normal scroll event, it may be sent alongside a hi-res
                     // scroll event. In this scenario, the hi-res event should be used to call
                     // scroll, and not the normal event. Otherwise, too much scrolling will happen.
-                    let mut kanata = kanata.lock();
+                    let mut kanata = input.lock(kanata)?;
                     if !all_events.iter().any(|ev| {
                         matches!(
                             ev.destructure(),
@@ -194,7 +257,7 @@ fn handle_scroll(
                     if !MAPPED_KEYS.lock().contains(&code) {
                         // Passthrough if the scroll wheel event is not mapped
                         // in the configuration.
-                        let mut kanata = kanata.lock();
+                        let mut kanata = input.lock(kanata)?;
                         kanata
                             .kbd_out
                             .scroll(direction, scroll_distance)
@@ -217,8 +280,8 @@ fn handle_scroll(
 /// `raw` is the event as read from the device. It is `None` for events coming out of the
 /// debouncer: those can be emitted after the device's SYN_REPORT was already passed through,
 /// so they are written with a SYN_REPORT of their own instead of being buffered for the next one.
-fn forward_key_event(
-    kanata: &Mutex<Kanata>,
+fn forward_key_event<'a>(
+    lock_kanata: impl FnOnce() -> Result<MutexGuard<'a, Kanata>>,
     key_event: KeyEvent,
     raw: Option<InputEvent>,
     tx: &Sender<KeyEvent>,
@@ -237,7 +300,7 @@ fn forward_key_event(
     // Check if this keycode is mapped in the configuration.
     // If it hasn't been mapped, send it immediately.
     if !MAPPED_KEYS.lock().contains(&key_event.code) {
-        let mut kanata = kanata.lock();
+        let mut kanata = lock_kanata()?;
         #[cfg(not(feature = "simulated_output"))]
         match raw {
             Some(raw) => kanata.kbd_out.write_raw(raw),
@@ -265,7 +328,7 @@ fn start_debouncer(
     let (debounce_tx, debounce_rx) = std::sync::mpsc::sync_channel(100);
     std::thread::spawn(move || {
         if let Err(e) = run_debouncer(algorithm, debounce_rx, |kev| {
-            forward_key_event(&kanata, kev, None, &tx)
+            forward_key_event(|| Ok(kanata.lock()), kev, None, &tx)
         }) {
             log::error!("debounce thread stopped: {e:?}");
         }
