@@ -47,6 +47,28 @@ impl<T> Debug for SequenceEvent<'_, T> {
     }
 }
 
+/// The rule that resolved a tap-hold key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldTapReason {
+    ReleaseBeforeTimeout,
+    ReleaseAfterTimeout,
+    Timeout,
+    OtherKeyPress,
+    PermissiveHold,
+    ReleaseOrder,
+    PriorIdle,
+    CustomTapKeys,
+    CustomHold,
+    CustomReleaseTrigger,
+    OppositeHand,
+    SameHandRoll,
+    NeutralKey,
+    UnknownHand,
+}
+
+/// A custom tap-hold decision and whether to skip the timeout check.
+pub type HoldTapDecision = (Option<(WaitingAction, HoldTapReason)>, bool);
+
 /// Behavior configuration of HoldTap.
 #[non_exhaustive]
 #[derive(Clone, Copy)]
@@ -100,6 +122,8 @@ pub enum HoldTapConfig<'a> {
     /// except-keys` to handle presses even when the timeout has been reached.
     #[allow(clippy::type_complexity)]
     Custom(&'a (dyn Fn(QueuedIter, KCoord) -> (Option<WaitingAction>, bool) + Send + Sync)),
+    /// Like `Custom`, with a reason attached to each explicit decision.
+    CustomWithReason(&'a (dyn Fn(QueuedIter, KCoord) -> HoldTapDecision + Send + Sync)),
 }
 
 impl Debug for HoldTapConfig<'_> {
@@ -110,6 +134,7 @@ impl Debug for HoldTapConfig<'_> {
             HoldTapConfig::Order { .. } => f.write_str("Order"),
             HoldTapConfig::PermissiveHold => f.write_str("PermissiveHold"),
             HoldTapConfig::Custom(_) => f.write_str("Custom"),
+            HoldTapConfig::CustomWithReason(_) => f.write_str("CustomWithReason"),
         }
     }
 }

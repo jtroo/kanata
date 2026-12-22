@@ -1,31 +1,35 @@
 //! Tracks tap-hold activation events for external consumers (e.g. TCP broadcast).
 //!
 //! When the `tap_hold_tracker` feature is enabled, this module stores the
-//! coordinate of the most recent hold/tap activation so that higher-level code
+//! coordinate and reason of the most recent hold/tap activation so higher-level code
 //! can relay it over the network.  When the feature is disabled the tracker is
-//! a zero-sized no-op — all setters are empty and all getters return `None`.
-//!
-//! The `config` parameter on the setters accepts a `&WaitingConfig` reference;
-//! the `matches!` guard lives inside the method body so that the no-op stub's
-//! empty body causes the compiler to eliminate the call entirely.
+//! a zero-sized no-op and all getters return `None`.
+
+use crate::action::HoldTapReason;
+use crate::layout::KCoord;
+
+/// Information about a tap-hold key that just transitioned to hold state.
+#[derive(Debug, Clone, Copy)]
+pub struct HoldActivatedInfo {
+    /// The key coordinate (row, column).
+    pub coord: KCoord,
+    /// The decision that triggered this activation, if known.
+    pub decision_reason: Option<HoldTapReason>,
+}
+
+/// Information about a tap-hold key that just triggered its tap action.
+#[derive(Debug, Clone, Copy)]
+pub struct TapActivatedInfo {
+    /// The key coordinate (row, column).
+    pub coord: KCoord,
+    /// The decision that triggered this activation, if known.
+    pub decision_reason: Option<HoldTapReason>,
+}
 
 #[cfg(feature = "tap_hold_tracker")]
 mod inner {
-    use crate::layout::{KCoord, WaitingConfig};
-
-    /// Information about a tap-hold key that just transitioned to hold state.
-    #[derive(Debug, Clone, Copy)]
-    pub struct HoldActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-    }
-
-    /// Information about a tap-hold key that just triggered its tap action.
-    #[derive(Debug, Clone, Copy)]
-    pub struct TapActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-    }
+    use super::*;
+    use crate::layout::WaitingConfig;
 
     /// Records the most recent tap-hold activation event.
     #[derive(Debug, Default)]
@@ -39,9 +43,13 @@ mod inner {
             &mut self,
             coord: KCoord,
             config: &WaitingConfig<'a, T>,
+            decision_reason: Option<HoldTapReason>,
         ) {
             if matches!(config, WaitingConfig::HoldTap(..)) {
-                self.hold_activated = Some(HoldActivatedInfo { coord });
+                self.hold_activated = Some(HoldActivatedInfo {
+                    coord,
+                    decision_reason,
+                });
             }
         }
 
@@ -49,9 +57,13 @@ mod inner {
             &mut self,
             coord: KCoord,
             config: &WaitingConfig<'a, T>,
+            decision_reason: Option<HoldTapReason>,
         ) {
             if matches!(config, WaitingConfig::HoldTap(..)) {
-                self.tap_activated = Some(TapActivatedInfo { coord });
+                self.tap_activated = Some(TapActivatedInfo {
+                    coord,
+                    decision_reason,
+                });
             }
         }
 
@@ -67,43 +79,13 @@ mod inner {
 
 #[cfg(not(feature = "tap_hold_tracker"))]
 mod inner {
-    use crate::layout::{KCoord, WaitingConfig};
-
-    /// Stub: no coordinate data stored when the feature is disabled.
-    #[derive(Debug, Clone, Copy)]
-    pub struct HoldActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-    }
-
-    /// Stub: no coordinate data stored when the feature is disabled.
-    #[derive(Debug, Clone, Copy)]
-    pub struct TapActivatedInfo {
-        /// The key coordinate (row, column).
-        pub coord: KCoord,
-    }
+    use super::{HoldActivatedInfo, TapActivatedInfo};
 
     /// Zero-sized no-op tracker when the feature is disabled.
     #[derive(Debug, Default)]
     pub struct TapHoldTracker;
 
     impl TapHoldTracker {
-        #[inline(always)]
-        pub(crate) fn set_hold_activated<'a, T: std::fmt::Debug>(
-            &mut self,
-            _coord: KCoord,
-            _config: &WaitingConfig<'a, T>,
-        ) {
-        }
-
-        #[inline(always)]
-        pub(crate) fn set_tap_activated<'a, T: std::fmt::Debug>(
-            &mut self,
-            _coord: KCoord,
-            _config: &WaitingConfig<'a, T>,
-        ) {
-        }
-
         #[inline(always)]
         pub fn take_hold_activated(&mut self) -> Option<HoldActivatedInfo> {
             None
@@ -116,4 +98,4 @@ mod inner {
     }
 }
 
-pub use inner::*;
+pub use inner::TapHoldTracker;

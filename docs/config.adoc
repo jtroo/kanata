@@ -6317,10 +6317,10 @@ These are sent automatically when events occur:
 | `{"Error":{"msg":"error description"}}`
 | Sent when an error occurs processing a command.
 
-| `{"HoldActivated":{"key":"caps"}}`
+| `{"HoldActivated":{"key":"caps","reason":"timeout"}}`
 | Sent when a tap-hold key transitions to hold state. The `key` field is the physical key name.
 
-| `{"TapActivated":{"key":"a"}}`
+| `{"TapActivated":{"key":"a","reason":"same-hand-roll"}}`
 | Sent when a tap-hold key triggers its tap action. The `key` field is the physical key name.
 |===
 
@@ -6330,6 +6330,28 @@ A client can choose the notifications it receives with
 The list replaces the current selection; an empty list turns all of them off.
 Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated` and `TapActivated`.
 `HoldActivated` and `TapActivated` require <<danger-tcp-allow-keylogging>>.
+
+The optional `reason` field explains which rule resolved a tap-hold key.
+For example, if a home row modifier activates unexpectedly, `opposite-hand`
+means that typing with the other hand triggered it, while `timeout` means
+the timer expired. The event does not identify the other key.
+
+* `release-before-timeout` and `release-after-timeout` describe when Kanata
+  received the tap-hold key's release relative to the timeout.
+* `timeout` selects the configured timeout action. As before, this sends
+  `HoldActivated` even if that action differs from the hold action.
+* `other-key-press`, `permissive-hold` and `release-order` indicate a hold
+  triggered by another key's press, a press and release, or the release
+  order rule in `tap-hold-order`, respectively.
+* `opposite-hand`, `same-hand-roll`, `neutral-key` and `unknown-hand`
+  identify the matching hand rule.
+* `custom-tap-keys` and `custom-hold` indicate a match in a configured
+  tap or hold key list. `custom-release-trigger` indicates a match in
+  either trigger list of `tap-hold-release-tap-keys-release`.
+* `prior-idle` indicates an immediate tap because another key was pressed
+  recently. These taps now also send `TapActivated`.
+
+Clients should accept missing or unfamiliar reasons.
 
 ===== Query Responses
 

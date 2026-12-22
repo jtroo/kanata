@@ -65,11 +65,15 @@ pub enum ServerMessage {
     /// The `key` field is the physical key name (e.g., `"caps"`, `"a"`).
     HoldActivated {
         key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
     /// Sent when a tap-hold key triggers its tap action.
     /// The `key` field is the physical key name (e.g., `"caps"`, `"a"`).
     TapActivated {
         key: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 }
 
@@ -285,18 +289,15 @@ mod tests {
 
     #[test]
     fn test_hold_activated_json_format() {
-        let msg = ServerMessage::HoldActivated {
-            key: "caps".to_string(),
-        };
+        let msg: ServerMessage =
+            serde_json::from_str(r#"{"HoldActivated":{"key":"caps"}}"#).unwrap();
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"{"HoldActivated":{"key":"caps"}}"#);
     }
 
     #[test]
     fn test_tap_activated_json_format() {
-        let msg = ServerMessage::TapActivated {
-            key: "a".to_string(),
-        };
+        let msg: ServerMessage = serde_json::from_str(r#"{"TapActivated":{"key":"a"}}"#).unwrap();
         let json = serde_json::to_string(&msg).unwrap();
         assert_eq!(json, r#"{"TapActivated":{"key":"a"}}"#);
     }

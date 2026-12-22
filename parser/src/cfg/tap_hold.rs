@@ -274,7 +274,7 @@ Params in order:
     }
     let opts = parse_tap_hold_options(&ac_params[n_positional..], s)?;
     Ok(s.a.sref(Action::HoldTap(s.a.sref(HoldTapAction {
-        config: HoldTapConfig::Custom(custom_func(&tap_trigger_keys, &s.a)),
+        config: HoldTapConfig::CustomWithReason(custom_func(&tap_trigger_keys, &s.a)),
         tap_hold_interval: tap_repress_timeout,
         timeout: hold_timeout,
         tap: *tap_action,
@@ -313,7 +313,7 @@ Params in order:
     }
     let opts = parse_tap_hold_options(&ac_params[n_positional..], s)?;
     Ok(s.a.sref(Action::HoldTap(s.a.sref(HoldTapAction {
-        config: HoldTapConfig::Custom(custom_tap_hold_release_trigger_tap_release(
+        config: HoldTapConfig::CustomWithReason(custom_tap_hold_release_trigger_tap_release(
             &tap_trigger_keys_on_press,
             &tap_trigger_keys_on_press_then_release,
             &s.a,
@@ -418,7 +418,7 @@ Followed by optional lists:
     }
 
     Ok(s.a.sref(Action::HoldTap(s.a.sref(HoldTapAction {
-        config: HoldTapConfig::Custom(custom_tap_hold_keys(
+        config: HoldTapConfig::CustomWithReason(custom_tap_hold_keys(
             &tap_on_press,
             &tap_on_press_release,
             &hold_on_press,
