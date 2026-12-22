@@ -62,7 +62,7 @@ fn check_queue_size() {
 /// The current event queue.
 ///
 /// Events can be retrieved by iterating over this struct and calling [Queued::event].
-pub(crate) type Queue = ArrayDeque<Queued, QUEUE_SIZE, arraydeque::behavior::Wrapping>;
+pub(crate) type Queue = std::collections::VecDeque<Queued>;
 
 /// A list of queued press events. Used for special handling of potentially multiple press events
 /// that occur during a Waiting event.
@@ -1271,7 +1271,7 @@ impl OneShotState {
 ///
 /// Events can be retrieved by iterating over this struct and calling [Queued::event].
 #[derive(Clone)]
-pub struct QueuedIter<'a>(arraydeque::Iter<'a, Queued>);
+pub struct QueuedIter<'a>(std::collections::vec_deque::Iter<'a, Queued>);
 
 impl<'a> Iterator for QueuedIter<'a> {
     type Item = &'a Queued;
@@ -1349,7 +1349,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             waiting: None,
             extra_waiting: ArrayDeque::new(),
             tap_dance_eager: None,
-            queue: ArrayDeque::new(),
+            queue: Default::default(),
             oneshot: OneShotState {
                 timeout: 0,
                 end_config: OneShotEndConfig::EndOnFirstPress,
@@ -1973,15 +1973,10 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             self.historical_inputs_sans_holds_or_timeouts
                 .push_front((x, y));
         }
-        if let Some(overflow) = if let Some(ch) = self.chords_v2.as_mut() {
-            ch.push_back_chv2(event.into())
+        if let Some(ch) = self.chords_v2.as_mut() {
+            ch.push_back_chv2(event.into());
         } else {
             self.queue.push_back(event.into())
-        } {
-            for i in -1..(EXTRA_WAITING_LEN as i8) {
-                self.waiting_into_hold(i);
-            }
-            self.dequeue(overflow);
         }
     }
 
@@ -1993,12 +1988,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             self.historical_inputs_sans_holds_or_timeouts
                 .push_front((x, y));
         }
-        if let Some(overflow) = self.queue.push_front(event.into()) {
-            for i in -1..(EXTRA_WAITING_LEN as i8) {
-                self.waiting_into_hold(i);
-            }
-            self.dequeue(overflow);
-        }
+        self.queue.push_front(event.into())
     }
 
     /// Resolve coordinate to first non-Trans actions.

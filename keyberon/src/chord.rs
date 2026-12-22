@@ -182,7 +182,7 @@ impl<'a, T> ChordsV2<'a, T> {
         self.ticks_to_ignore_chord == 0
     }
 
-    pub fn push_back_chv2(&mut self, item: Queued) -> Option<Queued> {
+    pub fn push_back_chv2(&mut self, item: Queued) {
         self.queue.push_back(item)
     }
 
