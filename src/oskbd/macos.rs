@@ -96,6 +96,18 @@ const MOUSE_OSCODES: [OsCode; 9] = [
     OsCode::MouseWheelRight,
 ];
 
+/// Mouse wheel `OsCode`s, the wheel part of `MOUSE_OSCODES`.
+const WHEEL_OSCODES: [OsCode; 4] = [
+    OsCode::MouseWheelUp,
+    OsCode::MouseWheelDown,
+    OsCode::MouseWheelLeft,
+    OsCode::MouseWheelRight,
+];
+
+/// Set once `is_wheel_input_captured` has logged that scrolling falls back to
+/// CGEvent.
+static HAS_LOGGED_WHEEL_HID_FALLBACK: AtomicBool = AtomicBool::new(false);
+
 /// Sender stashed by the first `start_mouse_listener` call so that
 /// `ensure_mouse_listener_installed_after_reload` can install the tap on a
 /// later live reload without needing the original `event_loop` context.
@@ -1528,8 +1540,9 @@ impl KbdOut {
     /// With the option, whole notches go through the Karabiner VirtualHIDDevice
     /// pointing device, as mouse buttons do, so macOS handles them like a
     /// physical wheel; what is left below a notch is carried to the next
-    /// scroll. While the pointing device is not ready, the same notches go out
-    /// as CGEvent lines, so a config scrolls the same distance on both paths.
+    /// scroll. While the pointing device is not ready, or while the mouse tap
+    /// captures wheel input, the same notches go out as CGEvent lines, so a
+    /// config scrolls the same distance on both paths.
     pub fn scroll(&mut self, direction: MWheelDirection, distance: u16) -> Result<(), io::Error> {
         if !self.use_mouse_wheel_hid.get() {
             return Self::scroll_lines(direction, distance.into());
@@ -1538,7 +1551,7 @@ impl KbdOut {
         if notches == 0 {
             return Ok(());
         }
-        if !is_pointing_ready() {
+        if !is_pointing_ready() || is_wheel_input_captured() {
             return Self::scroll_lines(direction, notches.unsigned_abs().into());
         }
         // HID wheel values: positive = up (away from the user) or right.
@@ -2151,13 +2164,20 @@ impl TryFrom<(CGEventType, i64)> for KeyEvent {
     }
 }
 
-/// Decode a `ScrollWheel` `CGEvent` into a kanata `KeyEvent`. A scroll event
-/// may carry both axes simultaneously (diagonal scroll on a trackpad); we
+/// Decode a `ScrollWheel` `CGEvent` into a kanata `KeyEvent`, or `None` if
+/// the event passes through (see `is_remappable_scroll`). A scroll event
+/// may carry both axes simultaneously (diagonal scroll); we
 /// pick the dominant axis with vertical winning ties, matching how Linux
 /// processes one `REL_WHEEL`/`REL_HWHEEL` at a time. The axis/sign convention
 /// mirrors `OsKbdOut::scroll`.
 fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
     use OsCode::*;
+    if !is_remappable_scroll(
+        event.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID),
+        event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0,
+    ) {
+        return None;
+    }
     let dy = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1);
     let dx = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2);
     let code = if dy.abs() >= dx.abs() {
@@ -2174,6 +2194,47 @@ fn scroll_event_to_key_event(event: &CGEvent) -> Option<KeyEvent> {
         }
     };
     Some(KeyEvent::new(code, KeyValue::Tap))
+}
+
+/// Whether the mouse tap captures wheel input, i.e. wheel keys are mapped as
+/// input (`defsrc` or `deflayermap`).
+///
+/// Scrolling through the virtual HID device reaches the tap like a physical
+/// wheel, with nothing to tell it apart, so the tap would capture it again
+/// (#2274), endlessly when a wheel key maps back to wheel output.
+/// `KbdOut::scroll` then uses CGEvent instead, which the tap lets through as
+/// a synthesized event. Logs this once.
+fn is_wheel_input_captured() -> bool {
+    if !MOUSE_TAP_INSTALLED.load(Ordering::Acquire) {
+        return false;
+    }
+    let is_captured = has_wheel_keys(&crate::kanata::MAPPED_KEYS.lock());
+    if is_captured && !HAS_LOGGED_WHEEL_HID_FALLBACK.swap(true, Ordering::Relaxed) {
+        log::info!(
+            "macos-mouse-wheel-hid: wheel keys are mapped as input; \
+             scrolling with CGEvent instead of the virtual HID device"
+        );
+    }
+    is_captured
+}
+
+fn has_wheel_keys(mapped_keys: &MappedKeys) -> bool {
+    WHEEL_OSCODES.iter().any(|code| mapped_keys.contains(code))
+}
+
+/// Whether the mouse tap may remap a scroll event with these fields.
+///
+/// Synthesized events pass through, as injected events do in the Windows
+/// mouse hook: hardware events carry source process ID 0, events posted with
+/// `CGEventPost` carry the ID of the posting process (measured on macOS
+/// 27.3). This includes kanata's own scroll output, which would otherwise be
+/// captured and sent again in an endless loop (#2274).
+///
+/// Continuous scrolling, e.g. from a trackpad, passes through as well: it
+/// has no notches, and on Linux kanata does not see trackpad scrolling as
+/// wheel input either.
+fn is_remappable_scroll(source_pid: i64, is_continuous: bool) -> bool {
+    source_pid == 0 && !is_continuous
 }
 
 /// Start a CGEventTap on a background thread to intercept mouse button events
@@ -2530,6 +2591,36 @@ pub fn ensure_mouse_listener_installed_after_reload() {
     };
     let mapped = crate::kanata::MAPPED_KEYS.lock();
     let _ = start_mouse_listener(tx, &mapped, mmk, emb);
+}
+
+#[cfg(test)]
+mod scroll_event_tests {
+    use super::*;
+
+    #[test]
+    fn hardware_scroll_is_remappable() {
+        assert!(is_remappable_scroll(0, false));
+    }
+
+    #[test]
+    fn synthesized_scroll_passes_through() {
+        assert!(!is_remappable_scroll(4242, false));
+    }
+
+    #[test]
+    fn continuous_scroll_passes_through() {
+        assert!(!is_remappable_scroll(0, true));
+    }
+
+    #[test]
+    fn any_mapped_wheel_key_counts_as_wheel_input() {
+        let mut mapped_keys = MappedKeys::default();
+        mapped_keys.insert(OsCode::KEY_A);
+        mapped_keys.insert(OsCode::BTN_LEFT);
+        assert!(!has_wheel_keys(&mapped_keys));
+        mapped_keys.insert(OsCode::MouseWheelLeft);
+        assert!(has_wheel_keys(&mapped_keys));
+    }
 }
 
 #[cfg(all(test, not(feature = "simulated_output"), not(feature = "passthru_ahk")))]
