@@ -27,9 +27,9 @@ use contextual_execution::*;
 
 use std::{collections::VecDeque, num::NonZeroU16};
 
+use crate::action::*;
 use crate::chord::*;
 use crate::key_code::KeyCode;
-use crate::{action::*, multikey_buffer::MultiKeyBuffer};
 use arraydeque::ArrayDeque;
 use heapless::Vec;
 
@@ -80,6 +80,8 @@ pub const REAL_KEY_ROW: u8 = 0;
 
 const HISTORICAL_EVENT_LEN: usize = 8;
 const EXTRA_WAITING_LEN: usize = 8;
+// All one-shot keys, plus some more for the keys of the action itself.
+const RPT_MULTIKEY_BUFCAP: usize = ONE_SHOT_MAX_ACTIVE + 4;
 #[test]
 fn extra_waiting_size_constraint() {
     assert!(EXTRA_WAITING_LEN < i8::MAX as usize);
@@ -128,7 +130,9 @@ where
     /// History of device IDs that sent events, most-recent-first.
     /// Used by `(device-history N recency)` switch conditions.
     pub device_history: ArrayDeque<Option<std::num::NonZeroU8>, 8, arraydeque::behavior::Wrapping>,
-    rpt_multikey_key_buffer: MultiKeyBuffer<'a, T>,
+    /// Keys to repeat when `rpt_action` is `None`: the output of a key press
+    /// together with the one-shot keys that were active for it.
+    rpt_multikey_key_buffer: Vec<KeyCode, RPT_MULTIKEY_BUFCAP>,
     trans_resolution_behavior_v2: bool,
     delegate_to_first_layer: bool,
     contextual_execution: ContextualExecution,
@@ -164,11 +168,8 @@ where
     }
 
     fn tick_hist(&mut self) {
-        let ticks = self.ticks_since_occurrences.as_uninit_slice_mut();
-        for tick_count in ticks {
-            unsafe {
-                *tick_count.assume_init_mut() = tick_count.assume_init().saturating_add(1);
-            }
+        for tick_count in self.ticks_since_occurrences.iter_mut() {
+            *tick_count = tick_count.saturating_add(1);
         }
     }
 
@@ -1372,7 +1373,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             historical_keys: History::new(),
             historical_inputs: History::new(),
             historical_inputs_sans_holds_or_timeouts: History::new(),
-            rpt_multikey_key_buffer: unsafe { MultiKeyBuffer::new() },
+            rpt_multikey_key_buffer: Vec::new(),
             quick_tap_hold_timeout: false,
             tap_hold_require_prior_idle: 0,
             trans_resolution_behavior_v2: true,
@@ -2130,6 +2131,10 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                         &mut std::iter::empty(),
                         custom_activation_count,
                     );
+                } else if !self.rpt_multikey_key_buffer.is_empty() {
+                    // Copy the keys, because the buffer is rebuilt if a one-shot is active.
+                    let keys = self.rpt_multikey_key_buffer.clone();
+                    self.press_multiple_key_codes(&keys, coord, is_oneshot);
                 }
             }
             HoldTap(HoldTapAction {
@@ -2373,88 +2378,20 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                     self.rpt_action = Some(action);
                 } else {
                     self.rpt_action = None;
-                    unsafe {
-                        self.rpt_multikey_key_buffer.clear();
-                        for kc in self
-                            .states
-                            .iter()
-                            .filter_map(|kc| State::keycode_in_coords(kc, &oneshot_coords))
-                        {
-                            self.rpt_multikey_key_buffer.push(kc);
-                        }
-                        self.rpt_multikey_key_buffer.push(keycode);
-                        self.rpt_action = Some(self.rpt_multikey_key_buffer.get_ref());
+                    self.rpt_multikey_key_buffer.clear();
+                    for kc in self
+                        .states
+                        .iter()
+                        .filter_map(|kc| State::keycode_in_coords(kc, &oneshot_coords))
+                    {
+                        let _ = self.rpt_multikey_key_buffer.push(kc);
                     }
+                    let _ = self.rpt_multikey_key_buffer.push(keycode);
                 }
             }
             &MultipleKeyCodes(v) => {
-                self.last_press_tracker.update_coord(coord);
-                for &keycode in *v {
-                    // BUG:
-                    // In the original implementation, activating an action sequence such as b ->
-                    // S-b will not type a separate instance of "B" because b is already held and
-                    // wont be re-sent by the outer processing loop.
-                    //
-                    // FIX:
-                    // If `keycode` is not a mod, suppress it for a cycle if it exists in the
-                    // status. This is not expected to have any negative perceptible effects.
-                    if !keycode.is_mod() && self.keycodes().any(|kc| kc == keycode) {
-                        let _ = self.keys_to_suppress_for_one_cycle.push(keycode);
-                    }
-                    self.contextual_execution
-                        .push_historical_key(&mut self.historical_keys, keycode);
-                    let _ = self.states.push(NormalKey {
-                        coord,
-                        keycode,
-                        // In Kanata, this action is only ever used with output chords. Output
-                        // chords within a one-shot are ignored because someone might do something
-                        // like (one-shot C-S-lalt to get 3 modifiers. These are probably intended
-                        // to remain held. However, other output chords are usually used to type
-                        // symbols or accented characters, e.g. S-1 or RA-a. Clearing chord keys on
-                        // the next action allows a subsequent typed key to not have modifiers
-                        // alongside it. But if the symbol or accented character is held down, key
-                        // repeat works just fine.
-                        flags: NormalKeyFlags(if is_oneshot {
-                            NORMAL_KEY_FLAG_IS_ONESHOT
-                        } else {
-                            NORMAL_KEY_FLAG_CLEAR_ON_NEXT_ACTION
-                        }),
-                    });
-                }
-
-                let mut oneshot_coords = ArrayDeque::new();
-                if !is_oneshot {
-                    oneshot_coords = self
-                        .oneshot
-                        .handle_press(OneShotHandlePressKey::Other(coord));
-                } else {
-                    for &keycode in *v {
-                        self.oneshot
-                            .add_state_to_retain(OneShotRetainableState::KeyCode {
-                                coord,
-                                kc: keycode,
-                            });
-                    }
-                }
-                if oneshot_coords.is_empty() {
-                    self.rpt_action = Some(action);
-                } else {
-                    self.rpt_action = None;
-                    unsafe {
-                        self.rpt_multikey_key_buffer.clear();
-                        for kc in self
-                            .states
-                            .iter()
-                            .filter_map(|s| s.keycode_in_coords(&oneshot_coords))
-                        {
-                            self.rpt_multikey_key_buffer.push(kc);
-                        }
-                        for &keycode in *v {
-                            self.rpt_multikey_key_buffer.push(keycode);
-                        }
-                        self.rpt_action = Some(self.rpt_multikey_key_buffer.get_ref());
-                    }
-                }
+                self.rpt_action = Some(action);
+                self.press_multiple_key_codes(v, coord, is_oneshot);
             }
             &MultipleActions(v) => {
                 self.last_press_tracker.update_coord(coord);
@@ -2660,6 +2597,70 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             }
         }
         CustomEvent::NoEvent
+    }
+
+    /// Press all of `keys` at `coord`. If one-shot keys are active, save them together with
+    /// `keys` for [`Action::Repeat`].
+    fn press_multiple_key_codes(&mut self, keys: &[KeyCode], coord: KCoord, is_oneshot: bool) {
+        self.last_press_tracker.update_coord(coord);
+        for &keycode in keys {
+            // BUG:
+            // In the original implementation, activating an action sequence such as b ->
+            // S-b will not type a separate instance of "B" because b is already held and
+            // wont be re-sent by the outer processing loop.
+            //
+            // FIX:
+            // If `keycode` is not a mod, suppress it for a cycle if it exists in the
+            // status. This is not expected to have any negative perceptible effects.
+            if !keycode.is_mod() && self.keycodes().any(|kc| kc == keycode) {
+                let _ = self.keys_to_suppress_for_one_cycle.push(keycode);
+            }
+            self.contextual_execution
+                .push_historical_key(&mut self.historical_keys, keycode);
+            let _ = self.states.push(NormalKey {
+                coord,
+                keycode,
+                // In Kanata, this action is only ever used with output chords. Output
+                // chords within a one-shot are ignored because someone might do something
+                // like (one-shot C-S-lalt to get 3 modifiers. These are probably intended
+                // to remain held. However, other output chords are usually used to type
+                // symbols or accented characters, e.g. S-1 or RA-a. Clearing chord keys on
+                // the next action allows a subsequent typed key to not have modifiers
+                // alongside it. But if the symbol or accented character is held down, key
+                // repeat works just fine.
+                flags: NormalKeyFlags(if is_oneshot {
+                    NORMAL_KEY_FLAG_IS_ONESHOT
+                } else {
+                    NORMAL_KEY_FLAG_CLEAR_ON_NEXT_ACTION
+                }),
+            });
+        }
+
+        let mut oneshot_coords = ArrayDeque::new();
+        if !is_oneshot {
+            oneshot_coords = self
+                .oneshot
+                .handle_press(OneShotHandlePressKey::Other(coord));
+        } else {
+            for &keycode in keys {
+                self.oneshot
+                    .add_state_to_retain(OneShotRetainableState::KeyCode { coord, kc: keycode });
+            }
+        }
+        if !oneshot_coords.is_empty() {
+            self.rpt_action = None;
+            self.rpt_multikey_key_buffer.clear();
+            for kc in self
+                .states
+                .iter()
+                .filter_map(|s| s.keycode_in_coords(&oneshot_coords))
+            {
+                let _ = self.rpt_multikey_key_buffer.push(kc);
+            }
+            for &keycode in keys {
+                let _ = self.rpt_multikey_key_buffer.push(keycode);
+            }
+        }
     }
 
     /// Obtain the index of the current active layer
@@ -5001,6 +5002,55 @@ mod test {
         layout.event(Release(0, 4));
         assert_eq!(CustomEvent::NoEvent, layout.tick());
         assert_keys(&[], layout.keycodes());
+    }
+
+    static RPT_ONE_SHOT_LAYERS: Layers<3, 1> = &[[[
+        OneShot(&crate::action::OneShot {
+            timeout: 100,
+            action: &k(LShift),
+            end_config: OneShotEndConfig::EndOnFirstRelease,
+        }),
+        k(A),
+        Repeat,
+    ]]];
+
+    #[test]
+    fn test_repeat_while_one_shot_active() {
+        let mut layout = Layout::new(RPT_ONE_SHOT_LAYERS);
+
+        // The one-shot is still active when Repeat is pressed.
+        for coord in 0..3 {
+            layout.event(Press(0, coord));
+            assert_eq!(CustomEvent::NoEvent, layout.tick());
+        }
+        for coord in 0..3 {
+            layout.event(Release(0, coord));
+            assert_eq!(CustomEvent::NoEvent, layout.tick());
+        }
+        assert_eq!(CustomEvent::NoEvent, layout.tick());
+        assert_keys(&[], layout.keycodes());
+
+        // Repeat again, should still have both keys
+        layout.event(Press(0, 2));
+        assert_eq!(CustomEvent::NoEvent, layout.tick());
+        assert_keys(&[LShift, A], layout.keycodes());
+    }
+
+    #[test]
+    fn test_repeat_after_layout_is_moved() {
+        let mut old = Layout::new(RPT_ONE_SHOT_LAYERS);
+        for event in [Press(0, 0), Press(0, 1), Release(0, 0), Release(0, 1)] {
+            old.event(event);
+            assert_eq!(CustomEvent::NoEvent, old.tick());
+        }
+        assert_eq!(CustomEvent::NoEvent, old.tick());
+        assert_keys(&[], old.keycodes());
+
+        // Move the layout and overwrite its old location.
+        let mut layout = std::mem::replace(&mut old, Layout::new(RPT_ONE_SHOT_LAYERS));
+        layout.event(Press(0, 2));
+        assert_eq!(CustomEvent::NoEvent, layout.tick());
+        assert_keys(&[LShift, A], layout.keycodes());
     }
 
     #[test]
