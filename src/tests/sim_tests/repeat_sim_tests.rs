@@ -134,3 +134,23 @@ fn repeat_delegate_to_base_layer_trans() {
         result
     );
 }
+
+#[test]
+fn repeat_any_while_one_shot_active() {
+    let result = simulate(
+        "
+         (defsrc a b c)
+         (deflayer base (one-shot-release 2000 lsft) b rpt-any)
+        ",
+        "
+         d:a t:10 u:a t:10 d:b t:10 d:c t:10 u:b t:10 u:c t:10
+         d:c t:10 u:c t:10
+        ",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LShift t:20ms dn:B t:10ms up:B t:1ms dn:B t:19ms up:LShift up:B t:10ms \
+         dn:LShift dn:B t:10ms up:LShift up:LShift up:B",
+        result
+    );
+}
