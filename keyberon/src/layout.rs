@@ -168,11 +168,8 @@ where
     }
 
     fn tick_hist(&mut self) {
-        let ticks = self.ticks_since_occurrences.as_uninit_slice_mut();
-        for tick_count in ticks {
-            unsafe {
-                *tick_count.assume_init_mut() = tick_count.assume_init().saturating_add(1);
-            }
+        for tick_count in self.ticks_since_occurrences.iter_mut() {
+            *tick_count = tick_count.saturating_add(1);
         }
     }
 
