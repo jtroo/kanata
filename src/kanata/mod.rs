@@ -2026,6 +2026,7 @@ impl Kanata {
                             // A delay here, as in KeyAction::Delay, will pause the entire
                             // state machine loop. That is _probably_ OK, but ideally this
                             // would be done in a separate thread or somehow
+                            let _guard = cfg::BlockingCmdGuard::new();
                             for key_action in keys_for_cmd_output(_cmd) {
                                 match key_action {
                                     KeyAction::Press(osc) => press_key(&mut self.kbd_out, osc)?,

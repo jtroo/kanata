@@ -65,6 +65,7 @@ pub(crate) mod cmd {
             for arg in cmd_cfg.args() {
                 cmd.arg(arg);
             }
+            let _guard = BlockingCmdGuard::new();
             match cmd.output() {
                 Ok(output) => {
                     let exit_code = output.status.code().unwrap_or(1);

@@ -81,6 +81,7 @@ mod real {
             log::trace!("arg is {arg}");
             cmd.arg(arg);
         }
+        let _guard = kanata_parser::cfg::BlockingCmdGuard::new();
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {

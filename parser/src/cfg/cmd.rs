@@ -3,6 +3,32 @@ use super::*;
 use crate::bail;
 use crate::bail_expr;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static BLOCKING_CMD_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Hold this while running a cmd that blocks the processing loop. The flag is cleared on drop.
+pub struct BlockingCmdGuard(());
+
+impl BlockingCmdGuard {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        BLOCKING_CMD_RUNNING.store(true, Ordering::Release);
+        Self(())
+    }
+
+    /// True while the processing loop is blocked on a cmd.
+    pub fn is_active() -> bool {
+        BLOCKING_CMD_RUNNING.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for BlockingCmdGuard {
+    fn drop(&mut self) {
+        BLOCKING_CMD_RUNNING.store(false, Ordering::Release);
+    }
+}
+
 pub(crate) enum CmdType {
     /// Execute command in own thread.
     Standard,

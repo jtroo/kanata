@@ -6,9 +6,11 @@
 use crate::kanata::debounce::debounce::{Debounce, create_debounce_algorithm};
 use crate::kanata::millisecond_counting::count_ms_elapsed;
 use anyhow::{Result, anyhow, bail};
-use evdev::{EventSummary, InputEvent, RelativeAxisCode};
+use evdev::{EventSummary, InputEvent, RelativeAxisCode, SynchronizationCode};
+use kanata_parser::cfg::BlockingCmdGuard;
 use log::info;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
+use std::collections::VecDeque;
 use std::convert::TryFrom;
 use std::sync::Arc;
 use std::sync::mpsc::SyncSender as Sender;
@@ -34,7 +36,7 @@ impl Kanata {
 
         let allow_hardware_repeat = k.allow_hardware_repeat;
         let mouse_movement_key = k.mouse_movement_key.clone();
-        let mut kbd_in = match KbdIn::new(
+        let kbd_in = match KbdIn::new(
             &k.kbd_in_paths,
             k.continue_if_no_devices,
             k.include_names.clone(),
@@ -52,13 +54,27 @@ impl Kanata {
         Kanata::set_repeat_rate(k.x11_repeat_rate)?;
         drop(k);
 
+        let mut input = InputReader {
+            kbd_in,
+            buffered: VecDeque::new(),
+            replaying: false,
+        };
+        let mut events = Vec::new();
+        let mut mouse_moved = false;
         loop {
-            let events = kbd_in.read().map_err(|e| anyhow!("failed read: {}", e))?;
+            input.next_events(&mut events)?;
             log::trace!("event count: {}\nevents:\n{events:?}", events.len());
 
             for in_event in events.iter().copied() {
-                if let Some(ms_mvmt_key) = *mouse_movement_key.lock()
-                    && let EventSummary::RelativeAxis(_, _, _) = in_event.destructure()
+                // For mouse movement buffered during a blocking cmd, one tap at the end is enough,
+                // even if the last events are not mouse movement. Sending one for each event could
+                // fill up the channel.
+                if let EventSummary::RelativeAxis(_, _, _) = in_event.destructure() {
+                    mouse_moved = true;
+                }
+                if !input.replaying
+                    && std::mem::take(&mut mouse_moved)
+                    && let Some(ms_mvmt_key) = *mouse_movement_key.lock()
                 {
                     let fake_event = KeyEvent::new(ms_mvmt_key, KeyValue::Tap);
                     if let Err(e) = tx.try_send(fake_event) {
@@ -70,7 +86,7 @@ impl Kanata {
                     Ok(ev) => ev,
                     _ => {
                         // Pass-through non-key and non-scroll events
-                        let mut kanata = kanata.lock();
+                        let mut kanata = input.lock(&kanata)?;
                         #[cfg(not(feature = "simulated_output"))]
                         kanata
                             .kbd_out
@@ -80,15 +96,13 @@ impl Kanata {
                     }
                 };
 
-                check_for_exit(&key_event);
-
                 if key_event.value == KeyValue::Repeat && !allow_hardware_repeat {
                     continue;
                 }
 
                 if key_event.value == KeyValue::Tap {
                     // Scroll event for sure. Only scroll events produce Tap.
-                    if !handle_scroll(&kanata, in_event, key_event.code, &events)? {
+                    if !handle_scroll(&kanata, &mut input, in_event, key_event.code, &events)? {
                         continue;
                     }
                 }
@@ -102,7 +116,7 @@ impl Kanata {
                             bail!("failed to send on channel: {}", e)
                         }
                     }
-                    _ => forward_key_event(&kanata, key_event, Some(in_event), &tx)?,
+                    _ => forward_key_event(|| input.lock(&kanata), key_event, Some(in_event), &tx)?,
                 }
             }
         }
@@ -144,10 +158,83 @@ impl Kanata {
     }
 }
 
+/// Reads input events, and buffers them while a blocking cmd holds the kanata lock so that the
+/// force exit key combination still works.
+struct InputReader {
+    kbd_in: KbdIn,
+    buffered: VecDeque<InputEvent>,
+    /// True while `buffered` has events left from a blocking cmd.
+    replaying: bool,
+}
+
+impl InputReader {
+    /// Replaces `events` with the oldest report, waiting for one if none are buffered.
+    fn next_events(&mut self, events: &mut Vec<InputEvent>) -> Result<()> {
+        while self.buffered.is_empty() {
+            self.read(None)?;
+        }
+        take_report(&mut self.buffered, events);
+        // Pace key events so that they do not fill up the processing loop's channel, and so that
+        // mapped keys are output before any unmapped keys that follow them.
+        if self.replaying && events.iter().any(|ev| KeyEvent::try_from(*ev).is_ok()) {
+            self.read(Some(Duration::from_millis(5)))?;
+        }
+        self.replaying &= !self.buffered.is_empty();
+        Ok(())
+    }
+
+    /// Locks kanata without getting stuck behind a blocking cmd.
+    fn lock<'a>(&mut self, kanata: &'a Mutex<Kanata>) -> Result<MutexGuard<'a, Kanata>> {
+        const POLL_INTERVAL: Duration = Duration::from_millis(10);
+        loop {
+            if BlockingCmdGuard::is_active() {
+                self.read(Some(POLL_INTERVAL))?;
+                self.replaying = !self.buffered.is_empty();
+            } else if let Some(k) = kanata.try_lock_for(POLL_INTERVAL) {
+                // The timeout covers a cmd that starts after the check above.
+                return Ok(k);
+            }
+        }
+    }
+
+    /// Every event passes through here once, so this is where the exit combination is checked.
+    fn read(&mut self, timeout: Option<Duration>) -> Result<()> {
+        let checked = self.buffered.len();
+        self.kbd_in
+            .read(timeout, &mut self.buffered)
+            .map_err(|e| anyhow!("failed read: {}", e))?;
+        for key_event in self
+            .buffered
+            .range(checked..)
+            .filter_map(|ev| KeyEvent::try_from(*ev).ok())
+        {
+            check_for_exit(&key_event);
+        }
+        Ok(())
+    }
+}
+
+/// Moves events up to and including the first `SYN_REPORT` from `buffered` to `report`, so that
+/// simultaneous events stay together. Without a `SYN_REPORT`, moves all of them.
+fn take_report(buffered: &mut VecDeque<InputEvent>, report: &mut Vec<InputEvent>) {
+    let len = buffered
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev.destructure(),
+                EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _)
+            )
+        })
+        .map_or(buffered.len(), |i| i + 1);
+    report.clear();
+    report.extend(buffered.drain(..len));
+}
+
 /// Returns true if the scroll event should be sent to the processing loop, otherwise returns
 /// false.
 fn handle_scroll(
     kanata: &Mutex<Kanata>,
+    input: &mut InputReader,
     in_event: InputEvent,
     code: OsCode,
     all_events: &[InputEvent],
@@ -171,7 +258,7 @@ fn handle_scroll(
                     // However, if this is a normal scroll event, it may be sent alongside a hi-res
                     // scroll event. In this scenario, the hi-res event should be used to call
                     // scroll, and not the normal event. Otherwise, too much scrolling will happen.
-                    let mut kanata = kanata.lock();
+                    let mut kanata = input.lock(kanata)?;
                     if !all_events.iter().any(|ev| {
                         matches!(
                             ev.destructure(),
@@ -194,7 +281,7 @@ fn handle_scroll(
                     if !MAPPED_KEYS.lock().contains(&code) {
                         // Passthrough if the scroll wheel event is not mapped
                         // in the configuration.
-                        let mut kanata = kanata.lock();
+                        let mut kanata = input.lock(kanata)?;
                         kanata
                             .kbd_out
                             .scroll(direction, scroll_distance)
@@ -217,8 +304,8 @@ fn handle_scroll(
 /// `raw` is the event as read from the device. It is `None` for events coming out of the
 /// debouncer: those can be emitted after the device's SYN_REPORT was already passed through,
 /// so they are written with a SYN_REPORT of their own instead of being buffered for the next one.
-fn forward_key_event(
-    kanata: &Mutex<Kanata>,
+fn forward_key_event<'a>(
+    lock_kanata: impl FnOnce() -> Result<MutexGuard<'a, Kanata>>,
     key_event: KeyEvent,
     raw: Option<InputEvent>,
     tx: &Sender<KeyEvent>,
@@ -237,7 +324,7 @@ fn forward_key_event(
     // Check if this keycode is mapped in the configuration.
     // If it hasn't been mapped, send it immediately.
     if !MAPPED_KEYS.lock().contains(&key_event.code) {
-        let mut kanata = kanata.lock();
+        let mut kanata = lock_kanata()?;
         #[cfg(not(feature = "simulated_output"))]
         match raw {
             Some(raw) => kanata.kbd_out.write_raw(raw),
@@ -265,7 +352,7 @@ fn start_debouncer(
     let (debounce_tx, debounce_rx) = std::sync::mpsc::sync_channel(100);
     std::thread::spawn(move || {
         if let Err(e) = run_debouncer(algorithm, debounce_rx, |kev| {
-            forward_key_event(&kanata, kev, None, &tx)
+            forward_key_event(|| Ok(kanata.lock()), kev, None, &tx)
         }) {
             log::error!("debounce thread stopped: {e:?}");
         }
@@ -330,6 +417,52 @@ fn run_debouncer(
         for kev in out.drain(..) {
             forward(kev)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod take_report_tests {
+    use super::*;
+    use evdev::{EventType, KeyCode};
+
+    fn key(code: KeyCode) -> InputEvent {
+        InputEvent::new(EventType::KEY.0, code.0, 1)
+    }
+
+    fn syn() -> InputEvent {
+        let code = SynchronizationCode::SYN_REPORT;
+        InputEvent::new(EventType::SYNCHRONIZATION.0, code.0, 0)
+    }
+
+    fn take(buffered: &mut VecDeque<InputEvent>) -> Vec<(u16, u16)> {
+        // Events from the previous report must not be kept.
+        let mut report = vec![key(KeyCode::KEY_Z)];
+        take_report(buffered, &mut report);
+        report
+            .iter()
+            .map(|ev| (ev.event_type().0, ev.code()))
+            .collect()
+    }
+
+    #[test]
+    fn takes_one_report_at_a_time_in_order() {
+        const KEY: u16 = EventType::KEY.0;
+        let (a, b, c) = (KeyCode::KEY_A, KeyCode::KEY_B, KeyCode::KEY_C);
+        let mut buffered = VecDeque::from([key(a), key(b), syn(), key(c), syn()]);
+
+        assert_eq!(take(&mut buffered), [(KEY, a.0), (KEY, b.0), (0, 0)]);
+        assert_eq!(take(&mut buffered), [(KEY, c.0), (0, 0)]);
+        assert!(buffered.is_empty());
+    }
+
+    #[test]
+    fn takes_everything_without_a_syn_report() {
+        const KEY: u16 = EventType::KEY.0;
+        let (a, b) = (KeyCode::KEY_A, KeyCode::KEY_B);
+        let mut buffered = VecDeque::from([key(a), key(b)]);
+
+        assert_eq!(take(&mut buffered), [(KEY, a.0), (KEY, b.0)]);
+        assert!(buffered.is_empty());
     }
 }
 
