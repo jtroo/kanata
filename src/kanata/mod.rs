@@ -1523,7 +1523,7 @@ impl Kanata {
         if let Some(tx) = _tx {
             let tracker = &mut layout.chord_tap_dance_tracker;
             if let Some(chord) = tracker.take_chord()
-                && let Some(keys) = chord
+                && let Some(mut keys) = chord
                     .keys
                     .iter()
                     .map(|key| {
@@ -1531,6 +1531,8 @@ impl Kanata {
                     })
                     .collect::<Option<Vec<_>>>()
             {
+                // Platform key codes and press order can differ for the same chord.
+                keys.sort_unstable();
                 let _ = tx.try_send(ServerMessage::ChordResolved {
                     keys: keys.join("+"),
                     action: resolution_action_label(chord.action, &self.layer_info),

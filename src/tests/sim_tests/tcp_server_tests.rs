@@ -117,14 +117,14 @@ fn chord_and_tap_dance_resolutions_report_the_selected_action() {
             "(defsrc s d) (defchords group 200 (left right) esc)
              (deflayer base (chord group left) (chord group right))",
             "d:s d:d u:d u:s",
-            json!({"ChordResolved":{"keys":"s+d","action":"escape"}}),
+            json!({"ChordResolved":{"keys":"d+s","action":"escape"}}),
             "Escape",
         ),
         (
             "(defsrc s d) (deflayer base s d)
              (defchordsv2 (s d) esc 200 all-released ())",
             "d:d d:s u:s u:d",
-            json!({"ChordResolved":{"keys":"s+d","action":"escape"}}),
+            json!({"ChordResolved":{"keys":"d+s","action":"escape"}}),
             "Escape",
         ),
         (
@@ -520,7 +520,7 @@ fn assert_resolution_capabilities(
 fn send_resolution_notifications(notification_tx: &SyncSender<ServerMessage>) {
     notification_tx
         .send(ServerMessage::ChordResolved {
-            keys: "s+d".into(),
+            keys: "d+s".into(),
             action: "escape".into(),
             t: 125,
         })

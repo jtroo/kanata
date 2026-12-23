@@ -6340,7 +6340,7 @@ These are sent automatically when events occur:
 | `{"TapActivated":{"key":"a","reason":"same-hand-roll"}}`
 | Sent when a tap-hold key triggers its tap action. The `key` field is the physical key name.
 
-| `{"ChordResolved":{"keys":"s+d","action":"escape","t":125}}`
+| `{"ChordResolved":{"keys":"d+s","action":"escape","t":125}}`
 | Sent when a configured `defchords` or `defchordsv2` chord selects an action.
 
 | `{"TapDanceResolved":{"key":"q","tap_count":2,"action":"tab","t":240}}`
@@ -6357,6 +6357,7 @@ The four typing-related options require <<danger-tcp-allow-keylogging>>.
 
 To receive both resolution events, send `{"Subscribe":["ChordResolved","TapDanceResolved"]}`.
 Include any other notifications the connection should continue receiving.
+Chord key names are sorted alphabetically.
 `t` is the number of monotonic milliseconds since Kanata started.
 `action` is a display label for the selected action: a key or key combination,
 a layer name prefixed with `@`, `nop`, or a generic `action` for other actions.
