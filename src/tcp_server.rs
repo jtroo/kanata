@@ -28,6 +28,10 @@ const MESSAGE_PUSH_SUBSCRIPTION: u8 = 1 << 3;
 #[cfg(feature = "tcp_server")]
 const CONFIG_FILE_RELOAD_SUBSCRIPTION: u8 = 1 << 4;
 #[cfg(feature = "tcp_server")]
+const CHORD_RESOLVED_SUBSCRIPTION: u8 = 1 << 6;
+#[cfg(feature = "tcp_server")]
+const TAP_DANCE_RESOLVED_SUBSCRIPTION: u8 = 1 << 7;
+#[cfg(feature = "tcp_server")]
 const DEFAULT_SUBSCRIPTIONS: u8 =
     LAYER_CHANGE_SUBSCRIPTION | MESSAGE_PUSH_SUBSCRIPTION | CONFIG_FILE_RELOAD_SUBSCRIPTION;
 
@@ -53,6 +57,8 @@ impl Connection {
                 LAYER_CHANGE => LAYER_CHANGE_SUBSCRIPTION,
                 HOLD_ACTIVATED => HOLD_ACTIVATED_SUBSCRIPTION,
                 TAP_ACTIVATED => TAP_ACTIVATED_SUBSCRIPTION,
+                CHORD_RESOLVED => CHORD_RESOLVED_SUBSCRIPTION,
+                TAP_DANCE_RESOLVED => TAP_DANCE_RESOLVED_SUBSCRIPTION,
                 MESSAGE_PUSH => MESSAGE_PUSH_SUBSCRIPTION,
                 CONFIG_FILE_RELOAD => CONFIG_FILE_RELOAD_SUBSCRIPTION,
                 _ => {
@@ -72,6 +78,8 @@ impl Connection {
             ServerMessage::LayerChange { .. } => LAYER_CHANGE_SUBSCRIPTION,
             ServerMessage::HoldActivated { .. } => HOLD_ACTIVATED_SUBSCRIPTION,
             ServerMessage::TapActivated { .. } => TAP_ACTIVATED_SUBSCRIPTION,
+            ServerMessage::ChordResolved { .. } => CHORD_RESOLVED_SUBSCRIPTION,
+            ServerMessage::TapDanceResolved { .. } => TAP_DANCE_RESOLVED_SUBSCRIPTION,
             ServerMessage::MessagePush { .. } => MESSAGE_PUSH_SUBSCRIPTION,
             ServerMessage::ConfigFileReload { .. } => CONFIG_FILE_RELOAD_SUBSCRIPTION,
             _ => return false,
@@ -420,7 +428,7 @@ impl TcpServer {
                                             // New command: Hello - capability detection
                                             ClientMessage::Hello {} => {
                                                 let version = env!("CARGO_PKG_VERSION").to_string();
-                                                let capabilities = vec![
+                                                let mut capabilities = vec![
                                                     "reload".to_string(),
                                                     "layer-names".to_string(),
                                                     "fake-key-names".to_string(),
@@ -433,6 +441,12 @@ impl TcpServer {
                                                     "set-mouse".to_string(),
                                                     "subscribe".to_string(),
                                                 ];
+                                                if kanata.lock().allows_keylogging() {
+                                                    capabilities.extend([
+                                                        "chord-resolved".to_string(),
+                                                        "tap-dance-resolved".to_string(),
+                                                    ]);
+                                                }
                                                 let msg = ServerMessage::HelloOk {
                                                     version,
                                                     protocol: 1,
