@@ -3,6 +3,8 @@
 
 pub mod action;
 pub mod chord;
+#[cfg(feature = "tap_hold_tracker")]
+pub mod chord_tap_dance_tracker;
 pub mod key_code;
 pub mod layout;
 pub mod tap_hold_tracker;

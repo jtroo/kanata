@@ -378,8 +378,9 @@ If you need help, please feel welcome to ask in the GitHub discussions.
   ;; mouse-movement-key mvmt
 
   ;; With TCP enabled, clients can subscribe to events that reveal what
-  ;; you type, including KeyInput events before remapping. This is
-  ;; disabled by default. Enable it with the following configuration:
+  ;; you type, including KeyInput events before remapping and chord and
+  ;; tap-dance resolutions. This is disabled by default. Enable it with
+  ;; the following configuration:
   ;;
   ;; danger-tcp-allow-keylogging yes
 )

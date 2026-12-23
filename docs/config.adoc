@@ -6342,6 +6342,12 @@ These are sent automatically when events occur:
 
 | `{"KeyInput":{"key":"a","action":"Press","t":125}}`
 | Sent for a key press, release or repeat received by the processing loop before remapping.
+
+| `{"ChordResolved":{"keys":"s+d","action":"escape","t":125}}`
+| Sent when a configured `defchords` or `defchordsv2` chord selects an action.
+
+| `{"TapDanceResolved":{"key":"q","tap_count":2,"action":"tab","t":240}}`
+| Sent when a lazy `tap-dance` selects an action, with the number of taps.
 |===
 
 By default, a client receives `LayerChange`, `ConfigFileReload` and `MessagePush`.
@@ -6349,8 +6355,8 @@ A client can choose the notifications it receives with
 `{"Subscribe":["LayerChange","MessagePush"]}`.
 The list replaces the current selection; an empty list turns all of them off.
 Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated`,
-`TapActivated` and `KeyInput`.
-`HoldActivated`, `TapActivated` and `KeyInput` require <<danger-tcp-allow-keylogging>>.
+`TapActivated`, `KeyInput`, `ChordResolved` and `TapDanceResolved`.
+The five typing-related options require <<danger-tcp-allow-keylogging>>.
 
 To receive input events, send `{"Subscribe":["KeyInput"]}`. Include any other
 notifications the connection should continue receiving.
@@ -6359,6 +6365,14 @@ notifications the connection should continue receiving.
 Events follow Kanata's processing order. They exclude generated output and
 internal tap and wake-up events. Notifications may be dropped when the
 notification queue fills.
+
+To receive both resolution events, send `{"Subscribe":["ChordResolved","TapDanceResolved"]}`.
+Include any other notifications the connection should continue receiving.
+`t` is the number of monotonic milliseconds since Kanata started.
+`action` is a display label for the selected action: a key or key combination,
+a layer name prefixed with `@`, `nop`, or a generic `action` for other actions.
+`tap-dance-eager` runs actions as the key is tapped and does not produce
+`TapDanceResolved`.
 
 The optional `reason` field explains which rule resolved a tap-hold key.
 For example, if a home row modifier activates unexpectedly, `opposite-hand`
@@ -6403,7 +6417,7 @@ These are sent in response to client queries:
 | Response to `RequestCurrentLayerInfo`. Contains the layer name and its full configuration text.
 
 | `{"HelloOk":{"version":"1.11.0","protocol":1,"capabilities":[...]}}`
-| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`. Includes `key-input` while <<danger-tcp-allow-keylogging>> is enabled.
+| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`. Includes `key-input`, `chord-resolved` and `tap-dance-resolved` while <<danger-tcp-allow-keylogging>> is enabled.
 
 | `{"ReloadResult":{"ok":true}}`
 | Response to reload commands when `wait` was `true`. Indicates whether the config reload succeeded. If timed out, includes `timeout_ms`.

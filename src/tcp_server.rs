@@ -30,6 +30,10 @@ const CONFIG_FILE_RELOAD_SUBSCRIPTION: u8 = 1 << 4;
 #[cfg(feature = "tcp_server")]
 const KEY_INPUT_SUBSCRIPTION: u8 = 1 << 5;
 #[cfg(feature = "tcp_server")]
+const CHORD_RESOLVED_SUBSCRIPTION: u8 = 1 << 6;
+#[cfg(feature = "tcp_server")]
+const TAP_DANCE_RESOLVED_SUBSCRIPTION: u8 = 1 << 7;
+#[cfg(feature = "tcp_server")]
 const DEFAULT_SUBSCRIPTIONS: u8 =
     LAYER_CHANGE_SUBSCRIPTION | MESSAGE_PUSH_SUBSCRIPTION | CONFIG_FILE_RELOAD_SUBSCRIPTION;
 
@@ -56,6 +60,8 @@ impl Connection {
                 HOLD_ACTIVATED => HOLD_ACTIVATED_SUBSCRIPTION,
                 TAP_ACTIVATED => TAP_ACTIVATED_SUBSCRIPTION,
                 KEY_INPUT => KEY_INPUT_SUBSCRIPTION,
+                CHORD_RESOLVED => CHORD_RESOLVED_SUBSCRIPTION,
+                TAP_DANCE_RESOLVED => TAP_DANCE_RESOLVED_SUBSCRIPTION,
                 MESSAGE_PUSH => MESSAGE_PUSH_SUBSCRIPTION,
                 CONFIG_FILE_RELOAD => CONFIG_FILE_RELOAD_SUBSCRIPTION,
                 _ => {
@@ -76,6 +82,8 @@ impl Connection {
             ServerMessage::HoldActivated { .. } => HOLD_ACTIVATED_SUBSCRIPTION,
             ServerMessage::TapActivated { .. } => TAP_ACTIVATED_SUBSCRIPTION,
             ServerMessage::KeyInput { .. } => KEY_INPUT_SUBSCRIPTION,
+            ServerMessage::ChordResolved { .. } => CHORD_RESOLVED_SUBSCRIPTION,
+            ServerMessage::TapDanceResolved { .. } => TAP_DANCE_RESOLVED_SUBSCRIPTION,
             ServerMessage::MessagePush { .. } => MESSAGE_PUSH_SUBSCRIPTION,
             ServerMessage::ConfigFileReload { .. } => CONFIG_FILE_RELOAD_SUBSCRIPTION,
             _ => return false,
@@ -438,7 +446,11 @@ impl TcpServer {
                                                     "subscribe".to_string(),
                                                 ];
                                                 if kanata.lock().allows_keylogging() {
-                                                    capabilities.push("key-input".to_string());
+                                                    capabilities.extend([
+                                                        "key-input".to_string(),
+                                                        "chord-resolved".to_string(),
+                                                        "tap-dance-resolved".to_string(),
+                                                    ]);
                                                 }
                                                 let msg = ServerMessage::HelloOk {
                                                     version,
