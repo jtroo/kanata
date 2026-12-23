@@ -9,12 +9,14 @@ use std::str::FromStr;
 pub const LAYER_CHANGE: &str = "LayerChange";
 pub const HOLD_ACTIVATED: &str = "HoldActivated";
 pub const TAP_ACTIVATED: &str = "TapActivated";
+pub const KEY_INPUT: &str = "KeyInput";
 pub const MESSAGE_PUSH: &str = "MessagePush";
 pub const CONFIG_FILE_RELOAD: &str = "ConfigFileReload";
-pub const VALID_SUBSCRIBE_OPTIONS: [&str; 5] = [
+pub const VALID_SUBSCRIBE_OPTIONS: [&str; 6] = [
     LAYER_CHANGE,
     HOLD_ACTIVATED,
     TAP_ACTIVATED,
+    KEY_INPUT,
     MESSAGE_PUSH,
     CONFIG_FILE_RELOAD,
 ];
@@ -75,12 +77,26 @@ pub enum ServerMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// An input event before remapping, in Kanata's processing order.
+    KeyInput {
+        key: String,
+        action: LiveKeyAction,
+        /// Monotonic milliseconds since Kanata started.
+        t: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveKeyAction {
+    Press,
+    Release,
+    Repeat,
 }
 
 /// Returns true if the subscribe option logs user typing over TCP
 /// and returns false otherwise.
 pub fn subscribe_option_is_keylogging(opt: &str) -> bool {
-    matches!(opt, TAP_ACTIVATED | HOLD_ACTIVATED)
+    matches!(opt, TAP_ACTIVATED | HOLD_ACTIVATED | KEY_INPUT)
 }
 
 #[derive(Serialize, Deserialize, Debug)]
