@@ -6,7 +6,7 @@
 use crate::kanata::debounce::debounce::{Debounce, create_debounce_algorithm};
 use crate::kanata::millisecond_counting::count_ms_elapsed;
 use anyhow::{Result, anyhow, bail};
-use evdev::{EventSummary, InputEvent, RelativeAxisCode};
+use evdev::{EventSummary, InputEvent, RelativeAxisCode, SynchronizationCode};
 use kanata_parser::cfg::BlockingCmdGuard;
 use log::info;
 use parking_lot::{Mutex, MutexGuard};
@@ -57,17 +57,24 @@ impl Kanata {
         let mut input = InputReader {
             kbd_in,
             buffered: VecDeque::new(),
+            replaying: false,
         };
+        let mut events = Vec::new();
+        let mut mouse_moved = false;
         loop {
-            let events = input.next_events()?;
+            input.next_events(&mut events)?;
             log::trace!("event count: {}\nevents:\n{events:?}", events.len());
 
             for in_event in events.iter().copied() {
-                // For buffered mouse movement, one tap at the end is enough. Sending one for each
-                // event could fill up the channel.
-                if input.buffered.is_empty()
+                // For mouse movement buffered during a blocking cmd, one tap at the end is enough,
+                // even if the last events are not mouse movement. Sending one for each event could
+                // fill up the channel.
+                if let EventSummary::RelativeAxis(_, _, _) = in_event.destructure() {
+                    mouse_moved = true;
+                }
+                if !input.replaying
+                    && std::mem::take(&mut mouse_moved)
                     && let Some(ms_mvmt_key) = *mouse_movement_key.lock()
-                    && let EventSummary::RelativeAxis(_, _, _) = in_event.destructure()
                 {
                     let fake_event = KeyEvent::new(ms_mvmt_key, KeyValue::Tap);
                     if let Err(e) = tx.try_send(fake_event) {
@@ -155,21 +162,25 @@ impl Kanata {
 /// force exit key combination still works.
 struct InputReader {
     kbd_in: KbdIn,
-    buffered: VecDeque<Vec<InputEvent>>,
+    buffered: VecDeque<InputEvent>,
+    /// True while `buffered` has events left from a blocking cmd.
+    replaying: bool,
 }
 
 impl InputReader {
-    /// Returns the oldest buffered events if there are any, otherwise waits for new ones.
-    fn next_events(&mut self) -> Result<Vec<InputEvent>> {
-        let Some(events) = self.buffered.pop_front() else {
-            return self.read(None);
-        };
+    /// Replaces `events` with the oldest report, waiting for one if none are buffered.
+    fn next_events(&mut self, events: &mut Vec<InputEvent>) -> Result<()> {
+        while self.buffered.is_empty() {
+            self.read(None)?;
+        }
+        take_report(&mut self.buffered, events);
         // Pace key events so that they do not fill up the processing loop's channel, and so that
         // mapped keys are output before any unmapped keys that follow them.
-        if events.iter().any(|ev| KeyEvent::try_from(*ev).is_ok()) {
-            self.buffer_events(Duration::from_millis(5))?;
+        if self.replaying && events.iter().any(|ev| KeyEvent::try_from(*ev).is_ok()) {
+            self.read(Some(Duration::from_millis(5)))?;
         }
-        Ok(events)
+        self.replaying &= !self.buffered.is_empty();
+        Ok(())
     }
 
     /// Locks kanata without getting stuck behind a blocking cmd.
@@ -177,7 +188,8 @@ impl InputReader {
         const POLL_INTERVAL: Duration = Duration::from_millis(10);
         loop {
             if BlockingCmdGuard::is_active() {
-                self.buffer_events(POLL_INTERVAL)?;
+                self.read(Some(POLL_INTERVAL))?;
+                self.replaying = !self.buffered.is_empty();
             } else if let Some(k) = kanata.try_lock_for(POLL_INTERVAL) {
                 // The timeout covers a cmd that starts after the check above.
                 return Ok(k);
@@ -185,25 +197,37 @@ impl InputReader {
         }
     }
 
-    fn buffer_events(&mut self, timeout: Duration) -> Result<()> {
-        let events = self.read(Some(timeout))?;
-        if !events.is_empty() {
-            self.buffered.push_back(events);
+    /// Every event passes through here once, so this is where the exit combination is checked.
+    fn read(&mut self, timeout: Option<Duration>) -> Result<()> {
+        let checked = self.buffered.len();
+        self.kbd_in
+            .read(timeout, &mut self.buffered)
+            .map_err(|e| anyhow!("failed read: {}", e))?;
+        for key_event in self
+            .buffered
+            .range(checked..)
+            .filter_map(|ev| KeyEvent::try_from(*ev).ok())
+        {
+            check_for_exit(&key_event);
         }
         Ok(())
     }
+}
 
-    /// Every event passes through here once, so this is where the exit combination is checked.
-    fn read(&mut self, timeout: Option<Duration>) -> Result<Vec<InputEvent>> {
-        let events = self
-            .kbd_in
-            .read(timeout)
-            .map_err(|e| anyhow!("failed read: {}", e))?;
-        for key_event in events.iter().filter_map(|ev| KeyEvent::try_from(*ev).ok()) {
-            check_for_exit(&key_event);
-        }
-        Ok(events)
-    }
+/// Moves events up to and including the first `SYN_REPORT` from `buffered` to `report`, so that
+/// simultaneous events stay together. Without a `SYN_REPORT`, moves all of them.
+fn take_report(buffered: &mut VecDeque<InputEvent>, report: &mut Vec<InputEvent>) {
+    let len = buffered
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev.destructure(),
+                EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _)
+            )
+        })
+        .map_or(buffered.len(), |i| i + 1);
+    report.clear();
+    report.extend(buffered.drain(..len));
 }
 
 /// Returns true if the scroll event should be sent to the processing loop, otherwise returns
@@ -393,6 +417,52 @@ fn run_debouncer(
         for kev in out.drain(..) {
             forward(kev)?;
         }
+    }
+}
+
+#[cfg(test)]
+mod take_report_tests {
+    use super::*;
+    use evdev::{EventType, KeyCode};
+
+    fn key(code: KeyCode) -> InputEvent {
+        InputEvent::new(EventType::KEY.0, code.0, 1)
+    }
+
+    fn syn() -> InputEvent {
+        let code = SynchronizationCode::SYN_REPORT;
+        InputEvent::new(EventType::SYNCHRONIZATION.0, code.0, 0)
+    }
+
+    fn take(buffered: &mut VecDeque<InputEvent>) -> Vec<(u16, u16)> {
+        // Events from the previous report must not be kept.
+        let mut report = vec![key(KeyCode::KEY_Z)];
+        take_report(buffered, &mut report);
+        report
+            .iter()
+            .map(|ev| (ev.event_type().0, ev.code()))
+            .collect()
+    }
+
+    #[test]
+    fn takes_one_report_at_a_time_in_order() {
+        const KEY: u16 = EventType::KEY.0;
+        let (a, b, c) = (KeyCode::KEY_A, KeyCode::KEY_B, KeyCode::KEY_C);
+        let mut buffered = VecDeque::from([key(a), key(b), syn(), key(c), syn()]);
+
+        assert_eq!(take(&mut buffered), [(KEY, a.0), (KEY, b.0), (0, 0)]);
+        assert_eq!(take(&mut buffered), [(KEY, c.0), (0, 0)]);
+        assert!(buffered.is_empty());
+    }
+
+    #[test]
+    fn takes_everything_without_a_syn_report() {
+        const KEY: u16 = EventType::KEY.0;
+        let (a, b) = (KeyCode::KEY_A, KeyCode::KEY_B);
+        let mut buffered = VecDeque::from([key(a), key(b)]);
+
+        assert_eq!(take(&mut buffered), [(KEY, a.0), (KEY, b.0)]);
+        assert!(buffered.is_empty());
     }
 }
 

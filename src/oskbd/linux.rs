@@ -13,6 +13,7 @@ use signal_hook::{
     iterator::Signals,
 };
 
+use std::collections::VecDeque;
 use std::convert::TryFrom;
 use std::fs;
 use std::io;
@@ -149,15 +150,19 @@ impl KbdIn {
         Ok(())
     }
 
-    /// Waits for input events. With a timeout, returns no events if none arrive in time.
-    pub fn read(&mut self, timeout: Option<Duration>) -> Result<Vec<InputEvent>, io::Error> {
-        let mut input_events = vec![];
+    /// Waits for input events and appends them to `input_events`. With a timeout, appends nothing
+    /// if none arrive in time. Without one, `input_events` should be empty.
+    pub fn read(
+        &mut self,
+        timeout: Option<Duration>,
+        input_events: &mut VecDeque<InputEvent>,
+    ) -> Result<(), io::Error> {
         loop {
             log::trace!("polling");
 
             if let Err(e) = self.poll.poll(&mut self.events, timeout) {
                 log::error!("failed poll: {:?}", e);
-                return Ok(vec![]);
+                return Ok(());
             }
 
             const EVENT_LIMIT: usize = 48;
@@ -169,7 +174,7 @@ impl KbdIn {
                     if let Err(e) = device.fetch_events().map(|evs| {
                         evs.into_iter()
                             .take(EVENT_LIMIT)
-                            .for_each(|ev| input_events.push(ev))
+                            .for_each(|ev| input_events.push_back(ev))
                     }) {
                         // Currently the kind() is uncategorized... not helpful, need to match
                         // on os error.
@@ -215,7 +220,7 @@ impl KbdIn {
                 self.register_scanned_devices();
             }
             if !input_events.is_empty() || timeout.is_some() {
-                return Ok(input_events);
+                return Ok(());
             }
         }
     }
