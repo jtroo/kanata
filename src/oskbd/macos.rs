@@ -7,6 +7,7 @@
     allow(dead_code, unused_imports, unused_variables, unused_mut)
 )]
 
+use super::dropped_releases::DroppedReleases;
 use super::*;
 use crate::kanata::CalculatedMouseMove;
 use crate::oskbd::KeyEvent;
@@ -1261,6 +1262,10 @@ fn set_hid_caps_lock_state(state: bool) -> io::Result<()> {
 #[cfg(all(not(feature = "simulated_output"), not(feature = "passthru_ahk")))]
 pub struct KbdOut {
     output_pressed_since: HashMap<OsCode, Instant>,
+    /// Releases dropped while the DriverKit sink was disconnected, by HID
+    /// (page, code). They are written again before the next output, so a
+    /// short disconnect cannot leave a key held in the virtual keyboard.
+    dropped_releases: DroppedReleases<(u32, u32)>,
     caps_lock_state: Option<bool>,
     /// Press that the next same-button press is compared against, to decide
     /// whether it continues a multi-click sequence.
@@ -1355,6 +1360,9 @@ fn distance_squared(a: CGPoint, b: CGPoint) -> CGFloat {
 /// parallel and can race ahead, attempting a write before the event loop
 /// notices. Without this, that write would propagate `NotConnected` up to
 /// `handle_keys` and panic the processing loop.
+///
+/// A dropped release is not lost: `KbdOut::write` records it and writes it
+/// again once the sink is back.
 #[cfg(all(not(feature = "simulated_output"), not(feature = "passthru_ahk")))]
 fn drop_if_sink_disconnected(
     err: io::Error,
@@ -1374,6 +1382,7 @@ impl KbdOut {
     pub fn new() -> Result<Self, io::Error> {
         Ok(KbdOut {
             output_pressed_since: HashMap::default(),
+            dropped_releases: DroppedReleases::new(),
             caps_lock_state: get_hid_caps_lock_state(),
             last_click: None,
             click_state: [1; BUTTON_INDEX_COUNT],
@@ -1413,6 +1422,26 @@ impl KbdOut {
             return self.write_caps_lock(event.value);
         }
 
+        self.resend_dropped_releases();
+
+        let result = Self::send_event(event);
+        // Only a press or a release changes the client's set of held keys.
+        let key = (event.page, event.code);
+        let is_release = event.value == KeyValue::Release as u64;
+        let is_press = event.value == KeyValue::Press as u64;
+        if is_release || is_press {
+            match &result {
+                Ok(()) => self.dropped_releases.written(key),
+                Err(e) if e.kind() == io::ErrorKind::NotConnected => {
+                    self.dropped_releases.dropped(key, is_release)
+                }
+                Err(_) => {}
+            }
+        }
+        result
+    }
+
+    fn send_event(event: InputEvent) -> Result<(), io::Error> {
         let mut devent = event.into();
         log::debug!("Attempting to write {event:?} {devent:?}");
         let rc = send_key(&mut devent);
@@ -1423,6 +1452,51 @@ impl KbdOut {
             ));
         }
         Ok(())
+    }
+
+    /// Write again the releases that were dropped while the sink was
+    /// disconnected.
+    ///
+    /// The DriverKit client does not forget a key whose release it could not
+    /// send, and it posts its whole set of held keys in every report, so
+    /// without this the key would stay held after the sink comes back. The
+    /// event loop's recovery releases tracked keys too, but only when it
+    /// notices the disconnect, which a short one can end before it does.
+    /// See jtroo/kanata#2224.
+    fn resend_dropped_releases(&mut self) {
+        if self.dropped_releases.is_empty() {
+            return;
+        }
+        let release = |(page, code): (u32, u32)| InputEvent {
+            value: KeyValue::Release as u64,
+            page,
+            code,
+            device_hash: 0,
+        };
+        let (sent, error) = self
+            .dropped_releases
+            .resend(|key| Self::send_event(release(key)));
+        for key in sent {
+            match KeyEvent::try_from(release(key)) {
+                Ok(event) => {
+                    log::info!(
+                        "re-sent {:?} Release dropped while the output backend was unavailable",
+                        event.code
+                    );
+                    self.output_pressed_since.remove(&event.code);
+                }
+                Err(()) => log::info!(
+                    "re-sent release of HID usage {:#x}/{:#x} dropped while the output backend was unavailable",
+                    key.0,
+                    key.1
+                ),
+            }
+        }
+        if let Some(e) = error
+            && e.kind() != io::ErrorKind::NotConnected
+        {
+            log::warn!("failed to re-send a dropped key release: {e}");
+        }
     }
 
     pub fn output_ready(&self) -> bool {

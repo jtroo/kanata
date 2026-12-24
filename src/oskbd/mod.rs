@@ -10,6 +10,8 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::*;
 
+#[cfg(any(target_os = "macos", test))]
+mod dropped_releases;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
