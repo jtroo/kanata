@@ -57,7 +57,7 @@ pub(crate) fn parse_defchordv2(
                     Ok(chord_definitions
                         .iter()
                         .map(|chord_def| {
-                            let chunk = chord_translation.translate_chord(chord_def);
+                            let chunk = chord_translation.translate_chord(chord_def)?;
                             parse_single_chord(&chunk, s, &mut all_participating_key_sets)
                         })
                         .collect())
@@ -338,13 +338,18 @@ impl<'a> ChordTranslation<'a> {
         action_strings
     }
 
-    fn translate_chord(&self, chord_def: &ChordDefinition) -> Vec<SExpr> {
+    fn translate_chord(&self, chord_def: &ChordDefinition) -> Result<Vec<SExpr>> {
         let sexpr_string = format!(
             "(({}) (macro {}))",
             self.participant_keys(&chord_def.keys).join(" "),
             self.action(&chord_def.action).join(" ")
         );
-        let mut participant_action = sexpr::parse(&sexpr_string, self.file_name).unwrap()[0]
+        let mut participant_action = sexpr::parse(&sexpr_string, self.file_name).map_err(|e| {
+            ParseError::new_without_span(format!(
+                "Unable to parse chord '{}\t{}': {}",
+                chord_def.keys, chord_def.action, e.msg
+            ))
+        })?[0]
             .t
             .clone();
         participant_action.extend_from_slice(&[
@@ -352,6 +357,6 @@ impl<'a> ChordTranslation<'a> {
             self.release_behaviour.clone(),
             self.disabled_layers.clone(),
         ]);
-        participant_action
+        Ok(participant_action)
     }
 }
