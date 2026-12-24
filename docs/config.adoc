@@ -5317,7 +5317,7 @@ Monitoring permission in System Settings > Privacy & Security.
 === danger-tcp-allow-keylogging
 
 With TCP enabled,
-clients can subscribe to events that contain your key outputs.
+clients can subscribe to events that reveal what you type.
 To ensure that users understand what they are opting into,
 this is disabled by default.
 Sending key events over TCP can be enabled
@@ -6339,14 +6339,30 @@ These are sent automatically when events occur:
 
 | `{"TapActivated":{"key":"a","reason":"same-hand-roll"}}`
 | Sent when a tap-hold key triggers its tap action. The `key` field is the physical key name.
+
+| `{"ChordResolved":{"keys":"d+s","action":"escape","t":125}}`
+| Sent when a configured `defchords` or `defchordsv2` chord selects an action.
+
+| `{"TapDanceResolved":{"key":"q","tap_count":2,"action":"tab","t":240}}`
+| Sent when a lazy `tap-dance` selects an action, with the number of taps.
 |===
 
 By default, a client receives `LayerChange`, `ConfigFileReload` and `MessagePush`.
 A client can choose the notifications it receives with
 `{"Subscribe":["LayerChange","MessagePush"]}`.
 The list replaces the current selection; an empty list turns all of them off.
-Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated` and `TapActivated`.
-`HoldActivated` and `TapActivated` require <<danger-tcp-allow-keylogging>>.
+Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated`,
+`TapActivated`, `ChordResolved` and `TapDanceResolved`.
+The four typing-related options require <<danger-tcp-allow-keylogging>>.
+
+To receive both resolution events, send `{"Subscribe":["ChordResolved","TapDanceResolved"]}`.
+Include any other notifications the connection should continue receiving.
+Chord key names are sorted alphabetically.
+`t` is the number of monotonic milliseconds since Kanata started.
+`action` is a display label for the selected action: a key or key combination,
+a layer name prefixed with `@`, `nop`, or a generic `action` for other actions.
+`tap-dance-eager` runs actions as the key is tapped and does not produce
+`TapDanceResolved`.
 
 The optional `reason` field explains which rule resolved a tap-hold key.
 For example, if a home row modifier activates unexpectedly, `opposite-hand`
@@ -6391,7 +6407,7 @@ These are sent in response to client queries:
 | Response to `RequestCurrentLayerInfo`. Contains the layer name and its full configuration text.
 
 | `{"HelloOk":{"version":"1.11.0","protocol":1,"capabilities":[...]}}`
-| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`.
+| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`. Includes `chord-resolved` and `tap-dance-resolved` while <<danger-tcp-allow-keylogging>> is enabled.
 
 | `{"ReloadResult":{"ok":true}}`
 | Response to reload commands when `wait` was `true`. Indicates whether the config reload succeeded. If timed out, includes `timeout_ms`.

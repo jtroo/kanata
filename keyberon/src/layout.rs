@@ -50,7 +50,7 @@ pub type KCoord = (u8, u16);
 pub type Layers<'a, const C: usize, const R: usize, T = core::convert::Infallible> =
     &'a [[[Action<'a, T>; C]; R]];
 
-const QUEUE_SIZE: usize = 32;
+pub(crate) const QUEUE_SIZE: usize = 32;
 pub type QueueLen = u8;
 
 #[test]
@@ -140,6 +140,8 @@ where
     /// Only stores data when the `tap_hold_tracker` feature is enabled;
     /// otherwise this is a zero-sized no-op.
     pub tap_hold_tracker: crate::tap_hold_tracker::TapHoldTracker,
+    #[cfg(feature = "tap_hold_tracker")]
+    pub chord_tap_dance_tracker: crate::chord_tap_dance_tracker::ChordTapDanceTracker<'a, T>,
 }
 
 pub use crate::tap_hold_tracker::{HoldActivatedInfo, TapActivatedInfo};
@@ -1410,6 +1412,8 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             device_history: ArrayDeque::new(),
             contextual_execution: ContextualExecution::new(),
             tap_hold_tracker: Default::default(),
+            #[cfg(feature = "tap_hold_tracker")]
+            chord_tap_dance_tracker: crate::chord_tap_dance_tracker::ChordTapDanceTracker::new(),
         }
     }
     pub fn new_with_trans_action_settings(
@@ -1512,6 +1516,24 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
             #[cfg(feature = "tap_hold_tracker")]
             self.tap_hold_tracker
                 .set_tap_activated(coord, &w.config, w.decision_reason);
+            #[cfg(feature = "tap_hold_tracker")]
+            match &w.config {
+                WaitingConfig::Chord(_) => {
+                    if let Some(keys) = &pq {
+                        self.chord_tap_dance_tracker.record_chord(
+                            keys.iter()
+                                .filter(|key| key.0 == REAL_KEY_ROW)
+                                .map(|key| key.1),
+                            tap,
+                        );
+                    }
+                }
+                WaitingConfig::TapDance(dance) => {
+                    self.chord_tap_dance_tracker
+                        .record_tap_dance(coord, dance.num_taps, tap);
+                }
+                WaitingConfig::HoldTap(_) => {}
+            }
             if idx < 0 {
                 self.waiting = None;
             } else {
@@ -1656,7 +1678,11 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
         let active_layer = self.current_layer() as u16;
         if let Some(chv2) = self.chords_v2.as_mut() {
             self.queue.extend(chv2.tick_chv2(active_layer).drain(0..));
-            if let chord_action @ Some(_) = chv2.get_action_chv2() {
+            let chord_action = chv2.get_action_chv2(
+                #[cfg(feature = "tap_hold_tracker")]
+                &mut self.chord_tap_dance_tracker,
+            );
+            if chord_action.is_some() {
                 self.action_queue.push_back(chord_action);
                 self.oneshot.pause_input_processing_ticks =
                     self.oneshot.pause_input_processing_delay;

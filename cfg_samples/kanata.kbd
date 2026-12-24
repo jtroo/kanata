@@ -377,10 +377,9 @@ If you need help, please feel welcome to ask in the GitHub discussions.
   ;;
   ;; mouse-movement-key mvmt
 
-  ;; With TCP enabled, clients can subscribe to events that contain your
-  ;; key outputs. To ensure that users understand what they are opting
-  ;; into, this is disabled by default. This can be enabled via the
-  ;; following configuration:
+  ;; With TCP enabled, clients can subscribe to events that reveal what
+  ;; you type, including chord and tap-dance resolutions. This is disabled
+  ;; by default. Enable it with the following configuration:
   ;;
   ;; danger-tcp-allow-keylogging yes
 )

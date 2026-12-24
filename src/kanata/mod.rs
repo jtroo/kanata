@@ -62,9 +62,9 @@ fn collect_and_sort_events(
 ))]
 use std::sync::mpsc::Sender as ASender;
 
-#[cfg(feature = "tcp_server")]
-use kanata_keyberon::action::HoldTapReason;
 use kanata_keyberon::action::ReleasableState;
+#[cfg(feature = "tcp_server")]
+use kanata_keyberon::action::{Action, HoldTapReason};
 use kanata_keyberon::key_code::*;
 use kanata_keyberon::layout::{CustomEvent, Event, Layout, State};
 
@@ -1510,8 +1510,46 @@ impl Kanata {
     ///
     /// Returns whether live reload was requested.
     fn handle_keystate_changes(&mut self, _tx: &Option<Sender<ServerMessage>>) -> Result<bool> {
+        #[cfg(feature = "tcp_server")]
+        let allow_resolutions = self.allows_keylogging() && _tx.is_some();
         let layout = self.layout.bm();
+        #[cfg(feature = "tcp_server")]
+        layout
+            .chord_tap_dance_tracker
+            .set_enabled(allow_resolutions);
         let custom_event = layout.tick();
+
+        #[cfg(feature = "tcp_server")]
+        if let Some(tx) = _tx {
+            let tracker = &mut layout.chord_tap_dance_tracker;
+            if let Some(chord) = tracker.take_chord()
+                && let Some(mut keys) = chord
+                    .keys
+                    .iter()
+                    .map(|key| {
+                        OsCode::from_u16(*key).map(|code| code.to_string().to_ascii_lowercase())
+                    })
+                    .collect::<Option<Vec<_>>>()
+            {
+                // Platform key codes and press order can differ for the same chord.
+                keys.sort_unstable();
+                let _ = tx.try_send(ServerMessage::ChordResolved {
+                    keys: keys.join("+"),
+                    action: resolution_action_label(chord.action, &self.layer_info),
+                    t: self.start_time.elapsed().as_millis() as u64,
+                });
+            }
+            if let Some(dance) = tracker.take_tap_dance()
+                && let Some(key) = OsCode::from_u16(dance.key)
+            {
+                let _ = tx.try_send(ServerMessage::TapDanceResolved {
+                    key: key.to_string().to_ascii_lowercase(),
+                    tap_count: dance.tap_count,
+                    action: resolution_action_label(dance.action, &self.layer_info),
+                    t: self.start_time.elapsed().as_millis() as u64,
+                });
+            }
+        }
 
         #[cfg(feature = "tcp_server")]
         if self.danger_tcp_allow_keylogging {
@@ -3382,6 +3420,29 @@ fn release_next_queued_fake_key<'a, const C: usize, const R: usize, T>(
         vkeys_pending_release.remove(&Coord { x: FAKE_KEY_ROW, y });
         layout.event(Event::Release(FAKE_KEY_ROW, y));
         return;
+    }
+}
+
+#[cfg(feature = "tcp_server")]
+fn resolution_action_label<T>(action: &Action<'_, T>, layers: &[LayerInfo]) -> String {
+    match action {
+        Action::KeyCode(key) => format!("{key:?}").to_ascii_lowercase(),
+        Action::MultipleKeyCodes(keys) => keys
+            .iter()
+            .map(|key| format!("{key:?}").to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("+"),
+        Action::MultipleActions(actions) => actions
+            .iter()
+            .map(|action| resolution_action_label(action, layers))
+            .collect::<Vec<_>>()
+            .join("+"),
+        Action::Layer(index) | Action::DefaultLayer(index) => layers.get(*index).map_or_else(
+            || format!("@layer-{index}"),
+            |layer| format!("@{}", layer.name),
+        ),
+        Action::NoOp | Action::Trans => "nop".into(),
+        _ => "action".into(),
     }
 }
 
