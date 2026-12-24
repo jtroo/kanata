@@ -2763,6 +2763,24 @@ fn defchordsv2_include_of_missing_file_is_an_error() {
 }
 
 #[test]
+fn defchordsv2_include_with_empty_action_is_an_error() {
+    let source = "
+(defcfg concurrent-tap-hold yes)
+(defsrc a b)
+(deflayer base a b)
+(defchordsv2
+  (include test_cfgs/chords-empty-action.txt) () 100 all-released ()
+)
+";
+    let err = parse_cfg(source).expect_err("include of a line with no action must be rejected");
+    assert!(
+        err.msg.contains("action"),
+        "unexpected error message: {}",
+        err.msg
+    );
+}
+
+#[test]
 fn roll_rejects_bad_params() {
     for (action, msg) in [
         ("(roll t)", "roll expects a tag name"),

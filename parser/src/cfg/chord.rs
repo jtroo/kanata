@@ -218,7 +218,9 @@ fn parse_input(input: &str) -> Result<Vec<ChordDefinition>> {
         .filter(|line| !line.trim().is_empty() && !line.trim().starts_with("//"))
         .map(|line| {
             let mut caps = line.split('\t');
-            let (Some(keys), Some(action)) = (caps.next(), caps.next()) else {
+            let (Some(keys), Some(action)) =
+                (caps.next(), caps.next().filter(|action| !action.is_empty()))
+            else {
                 bail!(
                     "Each line needs to have an action separated by a tab character, got '{line}'"
                 );
