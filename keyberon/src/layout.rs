@@ -2125,7 +2125,10 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 let _ = self.states.push(NoOpInput { coord });
             }
             Src => {
-                let action = &self.src_keys[usize::from(coord.1)];
+                let action = match coord {
+                    (REAL_KEY_ROW, y) => self.src_keys.get(usize::from(y)).unwrap_or(&NoOp),
+                    _ => &NoOp,
+                };
                 // Risk: infinite recursive resulting in stack overflow.
                 // In practice this is not expected to happen.
                 // The `src_keys` actions are all expected to be `KeyCode` or `NoOp` actions.
