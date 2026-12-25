@@ -44,6 +44,7 @@ pub struct KbdIn {
     scanner: DeviceScanner<(Device, String)>,
 }
 
+const DEV_INPUT: &str = "/dev/input";
 const INOTIFY_TOKEN_VALUE: usize = 0;
 const INOTIFY_TOKEN: Token = Token(INOTIFY_TOKEN_VALUE);
 const WAKER_TOKEN: Token = Token(1);
@@ -723,21 +724,41 @@ fn devices_from_input_paths(
         .collect()
 }
 
+/// Same as `evdev::enumerate`, but logs the devices that can't be opened.
+fn open_event_devices() -> Vec<(Device, String)> {
+    let entries = match fs::read_dir(DEV_INPUT) {
+        Ok(entries) => entries,
+        Err(e) => {
+            log::warn!("failed to read {DEV_INPUT}: {e:?}");
+            return vec![];
+        }
+    };
+    entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if !path.file_name()?.to_str()?.starts_with("event") {
+                return None;
+            }
+            let path = path.to_str()?.to_owned();
+            match Device::open(&path) {
+                Ok(device) => Some((device, path)),
+                Err(e) => {
+                    log::warn!("failed to open device '{path}': {e:?}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 pub fn discover_devices(
     include_names: Option<&[String]>,
     exclude_names: Option<&[String]>,
     device_detect_mode: DeviceDetectMode,
 ) -> Vec<(Device, String)> {
     log::info!("looking for devices in /dev/input");
-    let devices: Vec<_> = evdev::enumerate()
-        .map(|(path, device)| {
-            (
-                device,
-                path.to_str()
-                    .expect("non-utf8 path found for device")
-                    .to_owned(),
-            )
-        })
+    let devices: Vec<_> = open_event_devices()
+        .into_iter()
         .filter(|pd| {
             let is_input = is_input_device(&pd.0, device_detect_mode);
             (match include_names {
@@ -789,12 +810,18 @@ fn scan_for_devices(
             missing
                 .into_iter()
                 .filter_map(|dev_path| {
+                    let mut last_error = None;
                     for _ in 0..(WAIT_DEVICE_MS.load(Ordering::SeqCst) / 10) {
                         // try a few times with waits in between; device might not be ready
-                        if let Ok(device) = Device::open(&dev_path) {
-                            return Some((device, dev_path));
+                        match Device::open(&dev_path) {
+                            Ok(device) => return Some((device, dev_path)),
+                            Err(e) => last_error = Some(e),
                         }
                         std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    // Not found only means that the device is still unplugged.
+                    if let Some(e) = last_error.filter(|e| e.kind() != io::ErrorKind::NotFound) {
+                        log::warn!("failed to open device '{dev_path}': {e:?}");
                     }
                     None
                 })
@@ -803,9 +830,15 @@ fn scan_for_devices(
     }
 }
 
+/// ATTRIB is needed when not running as root: udev may grant access to a new device node only
+/// after the scan triggered by its CREATE has already failed to open it.
+fn dev_input_watch_mask() -> WatchMask {
+    WatchMask::CREATE | WatchMask::ATTRIB
+}
+
 fn watch_devinput() -> Result<Inotify, io::Error> {
     let inotify = Inotify::init().expect("Failed to initialize inotify");
-    inotify.watches().add("/dev/input", WatchMask::CREATE)?;
+    inotify.watches().add(DEV_INPUT, dev_input_watch_mask())?;
     Ok(inotify)
 }
 
@@ -975,6 +1008,39 @@ mod tests {
                 }
             }
             assert!(woke, "poll did not wake for CREATE on round {round}");
+            drain_inotify_events(&mut inotify);
+        }
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn permission_change_wakes_the_poll() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("kanata-attrib-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("event17");
+        fs::File::create(&file).unwrap();
+
+        let mut inotify = Inotify::init().unwrap();
+        inotify.watches().add(&dir, dev_input_watch_mask()).unwrap();
+        let mut poll = Poll::new().unwrap();
+        const TOKEN: Token = Token(0);
+        poll.registry()
+            .register(
+                &mut SourceFd(&inotify.as_raw_fd()),
+                TOKEN,
+                Interest::READABLE,
+            )
+            .unwrap();
+        let mut events = Events::with_capacity(4);
+
+        for mode in [0o660, 0o600] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            poll.poll(&mut events, Some(Duration::from_secs(2)))
+                .unwrap();
+            assert!(events.iter().any(|e| e.token() == TOKEN));
             drain_inotify_events(&mut inotify);
         }
 
