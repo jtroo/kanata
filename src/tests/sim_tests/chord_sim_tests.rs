@@ -534,6 +534,48 @@ d:t u:t t:10
 }
 
 #[test]
+fn sim_chordsv1_in_tap_hold_activates_on_hold_timeout() {
+    let cfg = "
+        (defsrc a b)
+        (deflayer base
+          (tap-hold 200 200 a (chord g x))
+          (chord g y)
+        )
+        (defchords g 500
+          (x) x
+          (y) y
+          (x y) z
+        )
+        ";
+    let result = simulate(cfg, "d:a t:600 u:a t:100")
+        .no_time()
+        .no_releases()
+        .to_ascii();
+    assert_eq!("dn:X", result);
+    let result = simulate(cfg, "d:a t:300 d:b t:300 u:a u:b t:100")
+        .no_time()
+        .no_releases()
+        .to_ascii();
+    assert_eq!("dn:Z", result);
+}
+
+#[test]
+fn sim_chordsv1_in_tap_hold_timeout_action() {
+    let result = simulate(
+        "
+        (defsrc a)
+        (deflayer base (tap-hold-press-timeout 200 200 a b (chord g x)))
+        (defchords g 500 (x) x)
+        ",
+        "d:a t:600 u:a t:100",
+    )
+    .no_time()
+    .no_releases()
+    .to_ascii();
+    assert_eq!("dn:X", result);
+}
+
+#[test]
 fn prior_idle_chord_participants() {
     // Tests a past bug where chordv2->tap-hold singles would not be evaluated correctly for
     // tap-hold require-prior-idle.
