@@ -1,7 +1,7 @@
 use super::*;
 
+use crate::anyhow_expr;
 use crate::bail;
-use crate::bail_expr;
 
 pub(crate) fn parse_live_reload_num(
     ac_params: &[SExpr],
@@ -26,13 +26,10 @@ pub(crate) fn parse_live_reload_file(
         bail!("{LIVE_RELOAD_FILE} {ERR_MSG}, found {}", ac_params.len());
     }
     let expr = &ac_params[0];
-    let spanned_filepath = match expr {
-        SExpr::Atom(filepath) => filepath,
-        SExpr::List(_) => {
-            bail_expr!(&expr, "Filepath cannot be a list")
-        }
-    };
-    let lrld_file_path = spanned_filepath.t.trim_atom_quotes();
+    let filepath = expr
+        .atom(s.vars())
+        .ok_or_else(|| anyhow_expr!(expr, "Filepath cannot be a list"))?;
+    let lrld_file_path = filepath.trim_atom_quotes();
     custom(
         CustomAction::LiveReloadFile(s.a.sref_str(lrld_file_path.to_string())),
         &s.a,

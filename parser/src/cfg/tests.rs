@@ -2597,6 +2597,33 @@ fn parse_clipboard_actions() {
     parse_cfg(source).map(|_| ()).expect("success");
 }
 
+#[test]
+fn parse_clipboard_set_and_lrld_file_with_vars() {
+    let source = r#"
+(defvar
+  txt "hello world"
+  path "other.kbd"
+)
+(defsrc a b)
+(deflayer base
+  (clipboard-set $txt)
+  (lrld-file $path)
+)
+"#;
+    let res = parse_cfg(source)
+        .map_err(|e| eprintln!("{:?}", miette::Error::from(e)))
+        .expect("parses");
+    let (klayers, _) = res.klayers.get();
+    assert_eq!(
+        klayers[0][0][OsCode::KEY_A.as_u16() as usize],
+        Action::Custom(&CustomAction::ClipboardSet("hello world"))
+    );
+    assert_eq!(
+        klayers[0][0][OsCode::KEY_B.as_u16() as usize],
+        Action::Custom(&CustomAction::LiveReloadFile("other.kbd"))
+    );
+}
+
 /// `mouse-movement-key` parses on every platform that supports the feature
 /// (Linux, Android, macOS, Windows-interception, unknown). Regression guard
 /// for the macOS cfg gate previously omitting `target_os = "macos"`, which

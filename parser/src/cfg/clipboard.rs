@@ -2,7 +2,6 @@ use super::*;
 
 use crate::anyhow_expr;
 use crate::bail;
-use crate::bail_expr;
 
 pub(crate) fn parse_clipboard_set(
     ac_params: &[SExpr],
@@ -13,13 +12,10 @@ pub(crate) fn parse_clipboard_set(
         bail!("{CLIPBOARD_SET} {ERR_MSG}, found {}", ac_params.len());
     }
     let expr = &ac_params[0];
-    let clip_string = match expr {
-        SExpr::Atom(filepath) => filepath,
-        SExpr::List(_) => {
-            bail_expr!(&expr, "Clipboard string cannot be a list")
-        }
-    };
-    let clip_string = clip_string.t.trim_atom_quotes();
+    let clip_string = expr
+        .atom(s.vars())
+        .ok_or_else(|| anyhow_expr!(expr, "Clipboard string cannot be a list"))?;
+    let clip_string = clip_string.trim_atom_quotes();
     custom(
         CustomAction::ClipboardSet(s.a.sref_str(clip_string.to_string())),
         &s.a,
