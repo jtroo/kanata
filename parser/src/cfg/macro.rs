@@ -211,7 +211,13 @@ pub(crate) fn parse_macro_item_impl<'a>(
 
                 // Shrink by 2 characters: "d:" or "u:" then parse as an action.
                 // The only valid action is a KeyCode.
-                let Some(key_expr) = acs[0].shrink_atom_span_from_start(2) else {
+                let key_expr = if acs[0].atom(None) == acs[0].atom(s.vars()) {
+                    acs[0].shrink_atom_span_from_start(2)
+                } else {
+                    (!ac.1.is_empty())
+                        .then(|| SExpr::Atom(Spanned::new(ac.1.into(), acs[0].span())))
+                };
+                let Some(key_expr) = key_expr else {
                     bail_expr!(&acs[0], "Expected 'd:$key' or 'u:$key'. Key is missing.");
                 };
                 let key = parse_action(&key_expr, s)?;
