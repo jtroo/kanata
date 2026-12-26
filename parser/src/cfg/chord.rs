@@ -1,4 +1,6 @@
-use kanata_keyberon::chord::{ChordV2, ChordsForKey, ChordsForKeys, ReleaseBehaviour};
+use kanata_keyberon::chord::{
+    ChordV2, ChordsForKey, ChordsForKeys, MIN_IDLE_LOWER_BOUND, ReleaseBehaviour,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::fs;
@@ -18,7 +20,7 @@ pub(crate) fn parse_defchordv2(
         );
     }
 
-    let chunks = exprs[1..].as_chunks::<5>();
+    let (chunks, rem) = split_chord_entries(&exprs[1..], s);
     let mut chords_container = ChordsForKeys::<'static, KanataCustom> {
         mapping: FxHashMap::default(),
     };
@@ -26,11 +28,11 @@ pub(crate) fn parse_defchordv2(
     let mut all_participating_key_sets = FxHashSet::default();
 
     let all_chords = chunks
-        .0
-        .iter()
+        .into_iter()
         .flat_map(|chunk| match chunk[0] {
             // Match a line like
             // (include filename.txt) () 100 all-released (layer1 layer2)
+            // which may be followed by options like (min-idle 5)
             SExpr::List(Spanned {
                 t: ref exprs,
                 span: _,
@@ -50,6 +52,7 @@ pub(crate) fn parse_defchordv2(
                         &chunk[2],
                         &chunk[3],
                         &chunk[4],
+                        &chunk[5..],
                         &s.layers[0][0],
                     );
                     let chord_definitions = parse_chord_file(file_name)
@@ -93,15 +96,61 @@ pub(crate) fn parse_defchordv2(
                 .push(chord);
         }
     }
-    let rem = chunks.1;
     if !rem.is_empty() {
         bail_expr!(
             rem.last().unwrap(),
             "Incomplete chord entry. Each chord entry must have 5 items:\n\
-        participating-keys, action, timeout, release-type, disabled-layers"
+        participating-keys, action, timeout, release-type, disabled-layers\n\
+        and may be followed by the option: (min-idle <ms>)"
         );
     }
     Ok(chords_container)
+}
+
+const CHORD_ENTRY_LEN: usize = 5;
+
+/// Split into chord entries, each being the 5 mandatory items and the option list
+/// that optionally follows. Also returns the remaining items of an incomplete last entry.
+fn split_chord_entries<'a>(
+    mut exprs: &'a [SExpr],
+    s: &ParserState,
+) -> (Vec<&'a [SExpr]>, &'a [SExpr]) {
+    let mut entries = vec![];
+    while exprs.len() >= CHORD_ENTRY_LEN {
+        let has_option = exprs
+            .get(CHORD_ENTRY_LEN)
+            .is_some_and(|expr| is_min_idle_option(expr, s));
+        let (entry, rem) = exprs.split_at(CHORD_ENTRY_LEN + usize::from(has_option));
+        entries.push(entry);
+        exprs = rem;
+    }
+    (entries, exprs)
+}
+
+fn is_min_idle_option(expr: &SExpr, s: &ParserState) -> bool {
+    expr.list(s.vars())
+        .and_then(|l| l.first())
+        .and_then(|name| name.atom(s.vars()))
+        == Some("min-idle")
+}
+
+/// Parse a `(min-idle <ms>)` option list.
+fn parse_min_idle_option(option_expr: &SExpr, s: &ParserState) -> Result<u16> {
+    let option = option_expr.list(s.vars()).expect("checked to be a list");
+    if option.len() != 2 {
+        bail_expr!(
+            option_expr,
+            "min-idle option expects exactly 2 items: `(min-idle <ms>)`"
+        );
+    }
+    let min_idle = parse_u16(&option[1], s, "min-idle")?;
+    if min_idle < MIN_IDLE_LOWER_BOUND {
+        bail_expr!(
+            &option[1],
+            "min-idle must be {MIN_IDLE_LOWER_BOUND} or greater"
+        );
+    }
+    Ok(min_idle)
 }
 
 fn parse_single_chord(
@@ -120,12 +169,17 @@ fn parse_single_chord(
     let timeout = parse_timeout(&chunk[2], s)?;
     let release_behaviour = parse_release_behaviour(&chunk[3], s)?;
     let disabled_layers = parse_disabled_layers(&chunk[4], s)?;
+    let min_idle = chunk
+        .get(CHORD_ENTRY_LEN)
+        .map(|option| parse_min_idle_option(option, s))
+        .transpose()?;
     let chord: ChordV2<'static, KanataCustom> = ChordV2 {
         action,
         participating_keys: s.a.sref_vec(participants.clone()),
         pending_duration: timeout,
         disabled_layers: s.a.sref_vec(disabled_layers),
         release_behaviour,
+        min_idle,
     };
     Ok(s.a.sref(chord))
 }
@@ -246,6 +300,7 @@ struct ChordTranslation<'a> {
     timeout: &'a SExpr,
     release_behaviour: &'a SExpr,
     disabled_layers: &'a SExpr,
+    options: &'a [SExpr],
 }
 
 impl<'a> ChordTranslation<'a> {
@@ -254,6 +309,7 @@ impl<'a> ChordTranslation<'a> {
         timeout: &'a SExpr,
         release_behaviour: &'a SExpr,
         disabled_layers: &'a SExpr,
+        options: &'a [SExpr],
         first_layer: &[Action<'static, KanataCustom>],
     ) -> Self {
         let postprocess_map: FxHashMap<String, String> = [
@@ -294,6 +350,7 @@ impl<'a> ChordTranslation<'a> {
             timeout,
             release_behaviour,
             disabled_layers,
+            options,
         }
     }
 
@@ -357,6 +414,7 @@ impl<'a> ChordTranslation<'a> {
             self.release_behaviour.clone(),
             self.disabled_layers.clone(),
         ]);
+        participant_action.extend_from_slice(self.options);
         Ok(participant_action)
     }
 }

@@ -2828,3 +2828,56 @@ fn roll_accepts_allowed_actions() {
 ";
     parse_cfg(source).expect("roll with keys, XX, layers and multi parses");
 }
+
+#[test]
+fn defchordsv2_min_idle_option() {
+    let source = "
+(defcfg concurrent-tap-hold yes chords-v2-min-idle 200)
+(defvar idle 300)
+(defsrc a b c d)
+(deflayer base a b c d)
+(defchordsv2
+  (a b) x 100 all-released () (min-idle 5)
+  (b c) y 100 all-released (base)
+  (c d) z 100 first-release () (min-idle $idle)
+)
+";
+    let cfg = parse_cfg(source).expect("min-idle option should parse");
+    let chords_v2 = cfg.chords_v2.as_ref().expect("has chords");
+    let min_idles = |key: OsCode| {
+        chords_v2.chords().mapping[&u16::from(key)]
+            .chords
+            .iter()
+            .map(|ch| ch.min_idle)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(vec![Some(5), None], min_idles(OsCode::KEY_B));
+    assert_eq!(vec![None, Some(300)], min_idles(OsCode::KEY_C));
+}
+
+#[test]
+fn defchordsv2_invalid_min_idle_option_is_an_error() {
+    for (option, expected) in [
+        ("(min-idle)", "exactly 2 items"),
+        ("(min-idle 5 5)", "exactly 2 items"),
+        ("(min-idle a)", "0-65535"),
+        ("(min-idle 4)", "5 or greater"),
+    ] {
+        let source = format!(
+            "
+(defcfg concurrent-tap-hold yes)
+(defsrc a b)
+(deflayer base a b)
+(defchordsv2
+  (a b) x 100 all-released () {option}
+)
+"
+        );
+        let err = parse_cfg(&source).expect_err("invalid min-idle must be rejected");
+        assert!(
+            err.msg.contains(expected),
+            "unexpected error message for {option}: {}",
+            err.msg
+        );
+    }
+}

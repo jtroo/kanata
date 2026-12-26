@@ -562,3 +562,51 @@ fn prior_idle_chord_participants() {
         result
     );
 }
+
+static MIN_IDLE_OVERRIDE_CFG: &str = "
+(defcfg
+  process-unmapped-keys yes
+  concurrent-tap-hold yes
+  chords-v2-min-idle 200
+)
+(defsrc)
+(deflayer base)
+(defchordsv2
+  (a s) 1 50 all-released ()
+  (w c) 2 50 all-released () (min-idle 5)
+  (e r) 3 50 all-released () (min-idle 300)
+)";
+
+#[test]
+fn sim_chord_min_idle_override_activates_before_global_min_idle() {
+    let result = simulate(
+        MIN_IDLE_OVERRIDE_CFG,
+        "d:x t:20 u:x t:40 d:w t:10 d:c t:50 u:w u:c t:50",
+    )
+    .to_ascii();
+    assert_eq!("t:1ms dn:X t:19ms up:X t:50ms dn:Kb2 t:53ms up:Kb2", result);
+}
+
+#[test]
+fn sim_chord_without_min_idle_override_uses_global_min_idle() {
+    let result = simulate(
+        MIN_IDLE_OVERRIDE_CFG,
+        "d:x t:20 u:x t:40 d:a t:10 d:s t:50 u:a u:s t:200 d:a t:10 d:s t:50",
+    )
+    .to_ascii();
+    assert_eq!(
+        "t:1ms dn:X t:19ms up:X t:40ms dn:A t:10ms dn:S t:50ms up:A t:1ms up:S \
+         t:209ms dn:Kb1",
+        result
+    );
+}
+
+#[test]
+fn sim_chord_min_idle_override_can_be_longer_than_global() {
+    let result = simulate(
+        MIN_IDLE_OVERRIDE_CFG,
+        "d:x t:20 u:x t:190 d:e t:10 d:r t:50",
+    )
+    .to_ascii();
+    assert_eq!("t:1ms dn:X t:19ms up:X t:191ms dn:E t:9ms dn:R", result);
+}

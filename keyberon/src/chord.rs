@@ -18,9 +18,13 @@ use crate::{
 // because impl function calls don't understand split borrowing.
 macro_rules! no_chord_activations {
     ($v:expr) => {{
-        $v.ticks_to_ignore_chord = $v.configured_ticks_to_ignore_chord;
+        $v.ticks_since_no_chord = 0;
     }};
 }
+
+/// The lowest allowed minimum idle time, for both the default and individual chords.
+/// It must be long enough for the queue to be drained after a non-chord activation.
+pub const MIN_IDLE_LOWER_BOUND: u16 = 5;
 
 pub(crate) const TRIGGER_TAPHOLD_COORD: (u8, u16) = (0, 0);
 
@@ -45,6 +49,18 @@ pub struct ChordV2<'a, T> {
     pub disabled_layers: &'a [u16],
     /// When should the action for this chord be released.
     pub release_behaviour: ReleaseBehaviour,
+    /// The number of ticks that must have elapsed since the last non-chord activation
+    /// for this chord to be able to activate.
+    /// `None` means the global configuration is used.
+    pub min_idle: Option<u16>,
+}
+
+impl<T> ChordV2<'_, T> {
+    /// Returns true if this chord can activate on the layer after the idle time.
+    fn is_available(&self, active_layer: u16, idle: u32, default_min_idle: u16) -> bool {
+        !self.disabled_layers.contains(&active_layer)
+            && idle >= u32::from(self.min_idle.unwrap_or(default_min_idle))
+    }
 }
 
 impl<'a, T> std::fmt::Debug for ChordV2<'a, T> {
@@ -54,6 +70,7 @@ impl<'a, T> std::fmt::Debug for ChordV2<'a, T> {
             .field("pending_duration", &self.pending_duration)
             .field("disabled_layers", &self.disabled_layers)
             .field("release_behaviour", &self.release_behaviour)
+            .field("min_idle", &self.min_idle)
             .finish()
     }
 }
@@ -129,15 +146,20 @@ pub struct ChordsV2<'a, T> {
     /// Chords that are active, i.e. ones that have not yet been released.
     active_chords: HVec<ActiveChord<'a, T>, 10>,
     /// When a key leaves the combo queue without activating a chord,
-    /// this activates a timer during which keys cannot activate chords
-    /// and are always forwarded directly to the standard input queue.
+    /// this restarts a timer. Until a chord's minimum idle time has elapsed,
+    /// keys cannot activate that chord. Keys that cannot activate any chord
+    /// are forwarded directly to the standard input queue.
     ///
-    /// This keeps track of the timer.
-    ticks_to_ignore_chord: u16,
-    /// Initial value for the above when the appropriate event happens.
+    /// This keeps track of the timer. It counts up because the minimum idle time
+    /// can differ between chords.
+    ticks_since_no_chord: u32,
+    /// Minimum idle time for chords that do not configure their own.
     /// This must have a minimum value even if not configured by the user,
     /// or if configured by the user to be zero. (maybe forbid that config)
-    configured_ticks_to_ignore_chord: u16,
+    default_min_idle: u16,
+    /// The longest minimum idle time among the default and all chords.
+    /// Once this has elapsed, the timer no longer has any effect.
+    max_min_idle: u16,
     /// Optimization: if there are no new inputs, the code can skip some processing work.
     /// This tracks the next time that a change will happen, so that the processing work
     /// is **not** skipped when something needs to be checked.
@@ -160,13 +182,21 @@ impl<T> std::fmt::Debug for ChordsV2<'_, T> {
 
 impl<'a, T> ChordsV2<'a, T> {
     pub fn new(chords: ChordsForKeys<'a, T>, ticks_ignore_chord: u16) -> Self {
-        assert!(ticks_ignore_chord >= 5);
+        assert!(ticks_ignore_chord >= MIN_IDLE_LOWER_BOUND);
+        let max_min_idle = chords
+            .mapping
+            .values()
+            .flat_map(|cfk| cfk.chords.iter())
+            .filter_map(|ch| ch.min_idle)
+            .inspect(|min_idle| assert!(*min_idle >= MIN_IDLE_LOWER_BOUND))
+            .fold(ticks_ignore_chord, std::cmp::max);
         Self {
             queue: Queue::new(),
             chords,
             active_chords: HVec::new(),
-            ticks_to_ignore_chord: 0,
-            configured_ticks_to_ignore_chord: ticks_ignore_chord,
+            ticks_since_no_chord: u32::MAX,
+            default_min_idle: ticks_ignore_chord,
+            max_min_idle,
             ticks_until_next_state_change: 0,
             prev_active_layer: u16::MAX,
             prev_queue_len: u8::MAX,
@@ -178,8 +208,9 @@ impl<'a, T> ChordsV2<'a, T> {
         self.queue.is_empty() && self.active_chords.is_empty()
     }
 
+    /// Returns true if no chord is waiting for its minimum idle time to elapse.
     pub fn accepts_chords_chv2(&self) -> bool {
-        self.ticks_to_ignore_chord == 0
+        self.ticks_since_no_chord >= u32::from(self.max_min_idle)
     }
 
     pub fn push_back_chv2(&mut self, item: Queued) -> Option<Queued> {
@@ -252,7 +283,7 @@ impl<'a, T> ChordsV2<'a, T> {
             ));
         }
         self.clear_released_chords(&mut q);
-        self.ticks_to_ignore_chord = self.ticks_to_ignore_chord.saturating_sub(1);
+        self.ticks_since_no_chord = self.ticks_since_no_chord.saturating_add(1);
         q
     }
 
@@ -266,8 +297,36 @@ impl<'a, T> ChordsV2<'a, T> {
         ret
     }
 
+    /// The idle time that preceded a queued press which has been queued for `since` ticks.
+    ///
+    /// This is based on the time of the press instead of the current time,
+    /// so that a chord cannot become available while its keys are already pending.
+    fn idle_before_press(&self, since: u16) -> u32 {
+        // An event is ticked once before it is processed for the first time.
+        self.ticks_since_no_chord
+            .saturating_sub(u32::from(since.saturating_sub(1)))
+    }
+
+    /// Returns true if the oldest press in the queue came too soon
+    /// after a non-chord activation to activate any chord.
+    fn should_skip_chords(&self, active_layer: u16) -> bool {
+        let Some((key, since)) = self.queue.iter().find_map(|qd| match qd.event {
+            Event::Press(0, j) => Some((j, qd.since)),
+            _ => None,
+        }) else {
+            return self.ticks_since_no_chord < u32::from(self.default_min_idle);
+        };
+        let idle = self.idle_before_press(since);
+        idle < u32::from(self.default_min_idle)
+            && !self.chords.mapping.get(&key).is_some_and(|cfk| {
+                cfk.chords
+                    .iter()
+                    .any(|ch| ch.is_available(active_layer, idle, self.default_min_idle))
+            })
+    }
+
     fn drain_inputs(&mut self, drainq: &mut SmolQueue, active_layer: u16) {
-        if self.ticks_to_ignore_chord > 0 {
+        if self.should_skip_chords(active_layer) {
             self.drain_without_new_activations(drainq);
             return;
         }
@@ -415,6 +474,10 @@ impl<'a, T> ChordsV2<'a, T> {
 
         assert!(!presses_with_time.is_empty());
         let since = self.queue.iter().next().unwrap().since;
+        let idle = self.idle_before_press(since);
+        let default_min_idle = self.default_min_idle;
+        let is_available =
+            |ch: &ChordV2<'a, T>| ch.is_available(active_layer, idle, default_min_idle);
 
         for press in presses_with_time.iter().copied() {
             min_timeout = u16::MAX;
@@ -438,7 +501,7 @@ impl<'a, T> ChordsV2<'a, T> {
                 possible_chords
                     .chords
                     .iter()
-                    .filter(|pch| !pch.disabled_layers.contains(&active_layer))
+                    .filter(|pch| is_available(pch))
                     .filter(|pch| {
                         if accumulated_presses
                             .iter()
@@ -487,7 +550,7 @@ impl<'a, T> ChordsV2<'a, T> {
                     let completed_chord = possible_chords
                         .chords
                         .iter()
-                        .filter(|pch| !pch.disabled_layers.contains(&active_layer))
+                        .filter(|pch| is_available(pch))
                         .find(
                             // Ensure the two lists have the same set of keys
                             |pch| {
@@ -526,7 +589,7 @@ impl<'a, T> ChordsV2<'a, T> {
                     possible_chords
                         .chords
                         .iter()
-                        .filter(|pch| !pch.disabled_layers.contains(&active_layer))
+                        .filter(|pch| is_available(pch))
                         .find(
                             // Ensure the two lists have the same set of keys
                             |pch| {
@@ -541,7 +604,7 @@ impl<'a, T> ChordsV2<'a, T> {
                 } else {
                     chord_candidates
                         .iter()
-                        .filter(|pch| !pch.disabled_layers.contains(&active_layer))
+                        .filter(|pch| is_available(pch))
                         .find(
                             // Ensure the two lists have the same set of keys
                             |pch| {

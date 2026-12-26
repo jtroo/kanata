@@ -1644,12 +1644,16 @@ Syntax (5-tuples):
       (participating-keysN) actionN timeoutN release-behaviourN (disabled-layersN)
     )
 
+Each tuple may be followed by (min-idle <ms>), which overrides the defcfg item
+chords-v2-min-idle for that chord. The minimum value is 5.
+
 |#
 
 (defchordsv2
   (a b c)   (macro a l p h a b e t)  200 all-released  (qwerty arrows)
   (h l o)   (macro h e l l o)        250 first-release (qwerty arrows)
   (g b y e) (macro g o o d b y e)    400 first-release (qwerty arrows)
+  (w c)     (macro w o r l d)        100 first-release (qwerty arrows) (min-idle 5)
 )
 
 #|
