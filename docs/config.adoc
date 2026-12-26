@@ -1700,6 +1700,21 @@ takes (unit: ms) to linearly ramp up from the minimum distance to the maximum
 distance. The third and fourth numbers are the minimum and maximum distances
 (unit: pixels) of each movement.
 
+[[movemouse-accel-max]]
+The action `movemouse-accel-max` or `🖱accelmax` takes no parameters. While its key is
+held, all `movemouse-accel` actions move by their maximum distance right away
+instead of ramping up to it. The acceleration keeps counting in the background,
+so releasing the key continues from the distance the ramp has reached by then.
+The `movemouse` actions without acceleration are not affected.
+
+.Example:
+[source]
+----
+(defalias
+  max movemouse-accel-max
+)
+----
+
 There is a toggable defcfg option related to `movemouse-accel` - <<movemouse-inherit-accel-state>>. You might want to enable it, especially if you're coming from QMK.
 
 [[set-mouse]]

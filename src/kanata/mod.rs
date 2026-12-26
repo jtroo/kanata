@@ -191,6 +191,9 @@ pub struct Kanata {
     /// Horizontal mouse movement state. Is Some(...) when horizontal mouse movement is active and
     /// None otherwise.
     pub move_mouse_state_horizontal: Option<MoveMouseState>,
+    /// Number of `movemouse-accel-max` actions being held. While it is not zero, accelerated mouse
+    /// movements use their max distance.
+    pub move_mouse_accel_max_held: u16,
     /// A list of mouse speed modifiers in percentages by which mouse travel distance is scaled.
     pub move_mouse_speed_modifiers: Vec<u16>,
     /// A list of mouse wheel speed modifiers in percentages by which scroll distance is scaled.
@@ -540,6 +543,7 @@ impl Kanata {
             hscroll_state: None,
             move_mouse_state_vertical: None,
             move_mouse_state_horizontal: None,
+            move_mouse_accel_max_held: 0,
             move_mouse_speed_modifiers: Vec::new(),
             mousewheel_speed_modifiers: Vec::new(),
             gamepad_config: cfg.gamepad,
@@ -715,6 +719,7 @@ impl Kanata {
             hscroll_state: None,
             move_mouse_state_vertical: None,
             move_mouse_state_horizontal: None,
+            move_mouse_accel_max_held: 0,
             move_mouse_speed_modifiers: Vec::new(),
             mousewheel_speed_modifiers: Vec::new(),
             gamepad_config: cfg.gamepad,
@@ -873,6 +878,8 @@ impl Kanata {
         self.sequence_input_mode = cfg.options.sequence_input_mode;
         self.sequence_timeout = cfg.options.sequence_timeout;
         self.layout = cfg.layout;
+        // The new layout does not know about held keys, so their release is never seen.
+        self.move_mouse_accel_max_held = 0;
         self.key_outputs = cfg.key_outputs;
         self.layer_info = cfg.layer_info;
         self.sequences = cfg.sequences;
@@ -1369,6 +1376,9 @@ impl Kanata {
             } else {
                 mmsv.distance = mmas.max_distance;
             }
+            if self.move_mouse_accel_max_held > 0 {
+                mmsv.distance = mmas.max_distance;
+            }
         }
         if let Some(mmsv) = &mut self.move_mouse_state_vertical {
             if mmsv.ticks_until_move == 0 {
@@ -1416,6 +1426,9 @@ impl Kanata {
                 mmas.accel_ticks_from_min += 1;
                 mmas.accel_ticks_until_max -= 1;
             } else {
+                mmsh.distance = mmas.max_distance;
+            }
+            if self.move_mouse_accel_max_held > 0 {
                 mmsh.distance = mmas.max_distance;
             }
         }
@@ -1989,6 +2002,10 @@ impl Kanata {
                             }
                         }
                     }
+                    CustomAction::MoveMouseAccelMax => {
+                        self.move_mouse_accel_max_held =
+                            self.move_mouse_accel_max_held.saturating_add(1);
+                    }
                     CustomAction::MoveMouseSpeed { speed } => {
                         self.move_mouse_speed_modifiers.push(*speed);
                         log::debug!(
@@ -2334,6 +2351,10 @@ impl Kanata {
                     if self.movemouse_smooth_diagonals {
                         self.movemouse_buffer = None
                     }
+                }
+                CustomAction::MoveMouseAccelMax => {
+                    self.move_mouse_accel_max_held =
+                        self.move_mouse_accel_max_held.saturating_sub(1);
                 }
                 CustomAction::MoveMouseSpeed { speed, .. } => {
                     if let Some(idx) = self

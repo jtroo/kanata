@@ -1533,6 +1533,9 @@ fn parse_action_atom(ac_span: &Spanned<String>, s: &ParserState) -> Result<&'sta
                 &s.a,
             );
         }
+        "movemouse-accel-max" | "🖱accelmax" => {
+            return custom(CustomAction::MoveMouseAccelMax, &s.a);
+        }
         "release-all-virtualkeys" | "release-all-vkeys" => {
             return custom(CustomAction::FakeKeyReleaseAll, &s.a);
         }
