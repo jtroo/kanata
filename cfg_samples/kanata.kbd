@@ -1207,6 +1207,10 @@ If you need help, please feel welcome to ask in the GitHub discussions.
   ma↓ (movemouse-accel-down 1 1000 1 5)
   ma→ (movemouse-accel-right 1 1000 1 5)
 
+  ;; movemouse-accel-max makes the accelerated mouse movements above use their
+  ;; maximum distance right away while held, instead of ramping up to it.
+  mam movemouse-accel-max
+
   ;; setmouse places the cursor at a specific pixel x-y position. This
   ;; example puts it in the middle of the screen. The coordinates go from 0,0
   ;; which is the upper-left corner of the screen to 65535,65535 which is the
