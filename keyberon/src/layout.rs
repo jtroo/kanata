@@ -1692,12 +1692,12 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
 
         let mut custom = CustomEvent::NoEvent;
         if let Some(released_keys) = self.oneshot.tick_osh() {
-            for key in released_keys.iter() {
-                custom.update(self.dequeue(Queued {
-                    event: Event::Release(key.0, key.1),
-                    since: 0,
-                }));
-            }
+            // The physical release has already released all other states of these keys.
+            // If there are other states now, the key is pressed again and still held,
+            // so only release what belongs to the one-shot.
+            self.states.retain(|s| {
+                !(s.is_oneshot() && s.coord().is_some_and(|c| released_keys.contains(&c)))
+            });
         }
 
         custom.update(match &mut self.waiting {
@@ -1906,16 +1906,21 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                             return true;
                         }
                         match s {
-                            NormalKey { coord, keycode, .. } => {
+                            NormalKey {
+                                coord,
+                                keycode,
+                                flags,
+                            } => {
                                 // NormalKey is a valid oneshot state,
                                 // may need to keep.
                                 *coord != (i, j)
-                                    || self.oneshot.state_to_retain_on_release.contains(
-                                        &OneShotRetainableState::KeyCode {
-                                            coord: *coord,
-                                            kc: *keycode,
-                                        },
-                                    )
+                                    || flags.nkf_is_oneshot()
+                                        && self.oneshot.state_to_retain_on_release.contains(
+                                            &OneShotRetainableState::KeyCode {
+                                                coord: *coord,
+                                                kc: *keycode,
+                                            },
+                                        )
                             }
                             LayerModifier {
                                 coord,
