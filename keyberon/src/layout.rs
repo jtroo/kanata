@@ -1527,7 +1527,10 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 &mut custom_activation_count,
             );
 
-            if let Some(pq) = pq {
+            if let Some(mut pq) = pq {
+                // The action is already activated for `coord` above. Activating it again would
+                // look like a re-press, which ends the pcancel variants of one-shot.
+                pq.retain(|other_coord| *other_coord != coord);
                 let mut custom_activation_count = 0;
                 self.contextual_execution.pause_historical_keys_updates = true;
                 match tap {
