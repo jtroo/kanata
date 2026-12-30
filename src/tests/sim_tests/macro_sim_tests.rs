@@ -157,6 +157,25 @@ fn macro_press_only_release_only() {
 }
 
 #[test]
+fn macro_press_only_release_only_from_vars() {
+    let cfg = "\
+(defsrc)
+(defvar
+ key y
+ down-x d:x
+ up-x u:x
+ down-y d:$key
+ up-y (concat u: y)
+)
+(deflayermap base
+ a (macro $down-x 5 $down-y 5 $up-x 5 $up-y)
+)
+";
+    let result = simulate(cfg, "d:a t:100 u:a").to_ascii();
+    assert_eq!("t:1ms dn:X t:6ms dn:Y t:6ms up:X t:6ms up:Y", result);
+}
+
+#[test]
 fn macro_press_only_releases_when_expected() {
     let cfg = "\
 (defsrc)
