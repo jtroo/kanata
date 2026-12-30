@@ -66,14 +66,62 @@ fn oneshot_multi_with_layer() {
         "d:KeyA t:10 u:KeyA t:10 d:KeyA t:10 u:KeyA t:1000",
     )
     .to_ascii();
-    // Known bug:
-    // The 5ms should be 10ms.
-    // The B is released (with instant action delay) even when it shouldn't
-    // because one-shot completion is releasing everything
-    // that is on the same coordinate as it.
-    //   issue: -------------------------------.
-    //                                         v
-    assert_eq!("dn:A t:10ms up:A t:10ms dn:B t:5ms up:B", result);
+    assert_eq!("dn:A t:10ms up:A t:10ms dn:B t:10ms up:B", result);
+}
+
+#[test]
+fn oneshot_end_keeps_held_activator_key() {
+    // On layer `nav`, `d` is a one-shot. On `base`, the same key is something else.
+    // It must stay active while it is held, also after the one-shot has ended.
+    for (variant, base_action, expected) in [
+        (
+            "one-shot-press",
+            "d",
+            "dn:D t:5ms up:LShift t:95ms dn:P t:20ms up:P t:100ms up:D",
+        ),
+        (
+            "one-shot-release",
+            "d",
+            "dn:D t:100ms dn:P t:20ms up:P t:1ms up:LShift t:99ms up:D",
+        ),
+        (
+            "one-shot-press",
+            "(multi d (layer-while-held num))",
+            "dn:D t:5ms up:LShift t:95ms dn:Kb9 t:20ms up:Kb9 t:100ms up:D",
+        ),
+    ] {
+        let cfg = format!(
+            "(defsrc tab d p)
+             (deflayer base (layer-while-held nav) {base_action} p)
+             (deflayer nav _ ({variant} 2000 lsft) _)
+             (deflayer num _ _ 9)"
+        );
+        let result = simulate(
+            cfg.as_str(),
+            "d:tab t:10 d:d t:10 u:d t:10 u:tab t:10 \
+             d:d t:100 d:p t:20 u:p t:100 u:d t:100",
+        )
+        .to_ascii();
+        assert_eq!(
+            format!("t:10ms dn:LShift t:30ms {expected}"),
+            result,
+            "{variant} {base_action}"
+        );
+    }
+}
+
+#[test]
+fn oneshot_end_releases_same_key_of_multi() {
+    let result = simulate(
+        "(defsrc a p)
+         (deflayer base (multi lsft (one-shot 500 lsft)) p)",
+        "d:a t:10 u:a t:50 d:p t:20 u:p t:20 d:p t:20 u:p t:100",
+    )
+    .to_ascii();
+    assert_eq!(
+        "dn:LShift t:60ms dn:P t:5ms up:LShift t:15ms up:P t:20ms dn:P t:20ms up:P",
+        result
+    );
 }
 
 #[test]
