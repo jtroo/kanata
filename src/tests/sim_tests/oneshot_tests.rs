@@ -97,3 +97,63 @@ fn oneshot_release_activator_repressed_on_other_layer() {
         result
     );
 }
+
+/// Chord `a`+`s` activates `action`, all other keys are normal keys.
+fn cfg_oneshot_in_chord(action: &str) -> String {
+    format!(
+        "(defsrc a s d)
+         (deflayer base (chord c a) (chord c s) d)
+         (defchords c 100 (a) a (s) s (a s) {action})"
+    )
+}
+
+#[test]
+fn oneshot_pcancel_in_chord_applies_to_next_key() {
+    // The action of a chord is activated for every coordinate of the chord.
+    // This must not count as a re-press, which ends the pcancel variants.
+    for (action, end) in [
+        (
+            "(one-shot-press-pcancel 3000 lsft)",
+            "t:5ms up:LShift up:LShift t:45ms up:D",
+        ),
+        (
+            "(multi nop0 (one-shot-press-pcancel 3000 lsft))",
+            "t:5ms up:LShift up:LShift t:45ms up:D",
+        ),
+        (
+            "(one-shot-release-pcancel 3000 lsft)",
+            "t:50ms up:D t:1ms up:LShift up:LShift",
+        ),
+    ] {
+        let result = simulate(
+            cfg_oneshot_in_chord(action).as_str(),
+            "d:a t:10 d:s t:50 u:a t:10 u:s t:200 d:d t:50 u:d t:100",
+        )
+        .to_ascii();
+        assert_eq!(
+            format!("t:10ms dn:LShift t:260ms dn:D {end}"),
+            result,
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn oneshot_pcancel_in_chord_ends_on_repress_of_chord() {
+    for action in [
+        "(one-shot-press-pcancel 3000 lsft)",
+        "(one-shot-release-pcancel 3000 lsft)",
+    ] {
+        let result = simulate(
+            cfg_oneshot_in_chord(action).as_str(),
+            "d:a t:10 d:s t:50 u:a t:10 u:s t:200 \
+             d:a t:10 d:s t:50 u:a t:10 u:s t:200 \
+             d:d t:50 u:d t:100",
+        )
+        .to_ascii();
+        assert_eq!(
+            "t:10ms dn:LShift t:330ms up:LShift up:LShift t:200ms dn:D t:50ms up:D", result,
+            "{action}"
+        );
+    }
+}
