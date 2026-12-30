@@ -640,7 +640,7 @@ fn sim_chord_v1_single_key_uses_the_key_of_its_own_layer() {
         "d:d t:50 d:a t:10 u:a t:50",
     )
     .to_ascii();
-    assert_eq!("t:60ms dn:Kb2 t:6ms up:Kb2 up:Kb2", result);
+    assert_eq!("t:60ms dn:Kb2 t:6ms up:Kb2", result);
 }
 
 #[test]
