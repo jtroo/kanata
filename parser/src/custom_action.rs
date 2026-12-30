@@ -54,6 +54,8 @@ pub enum CustomAction {
         min_distance: u16,
         max_distance: u16,
     },
+    /// While held, accelerated mouse movements use their max distance.
+    MoveMouseAccelMax,
     MoveMouseSpeed {
         speed: u16,
     },

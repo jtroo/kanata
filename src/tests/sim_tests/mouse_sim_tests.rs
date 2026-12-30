@@ -263,3 +263,42 @@ fn mousewheel_speed_scales_scroll_while_held() {
         result
     );
 }
+
+#[test]
+fn movemouse_accel_max_uses_max_distance_while_held() {
+    let cfg = "(defsrc a b c d e)
+         (deflayermap (base)
+           a (movemouse-accel-left 1 6 1 7)
+           b movemouse-accel-max
+           c (movemouse-left 1 2)
+           d (movemouse-accel-up 1 6 1 7)
+           e 🖱accelmax)";
+    // Held before the movement starts: max distance from the first move on.
+    let result = simulate(cfg, "d:b t:5 d:a t:3 u:a t:2 u:b t:2").to_ascii();
+    assert_eq!(
+        "t:5ms out🖰:move Left,7 t:1ms out🖰:move Left,7 t:1ms out🖰:move Left,7",
+        result
+    );
+    // Pressed in the middle of the ramp: the ramp continues in the background
+    // and is picked up again on release.
+    let result = simulate(cfg, "d:a t:2 d:b t:2 u:b t:4 u:a t:2").to_ascii();
+    assert_eq!(
+        "out🖰:move Left,1 t:1ms out🖰:move Left,2 t:1ms out🖰:move Left,7 t:1ms out🖰:move Left,7 t:1ms out🖰:move Left,5 t:1ms out🖰:move Left,6 t:1ms out🖰:move Left,7 t:1ms out🖰:move Left,7",
+        result
+    );
+    // The vertical axis works the same way.
+    let result = simulate(cfg, "d:d t:2 d:b t:2 u:b t:1 u:d t:2").to_ascii();
+    assert_eq!(
+        "out🖰:move Up,1 t:1ms out🖰:move Up,2 t:1ms out🖰:move Up,7 t:1ms out🖰:move Up,7 t:1ms out🖰:move Up,5",
+        result
+    );
+    // Two held keys: stays active until both are released.
+    let result = simulate(cfg, "d:b t:1 d:e t:1 d:a t:1 u:b t:1 u:e t:1 u:a t:2").to_ascii();
+    assert_eq!(
+        "t:2ms out🖰:move Left,7 t:1ms out🖰:move Left,7 t:1ms out🖰:move Left,3",
+        result
+    );
+    // Movement without acceleration is not affected.
+    let result = simulate(cfg, "d:b t:1 d:c t:2 u:c t:2 u:b t:2").to_ascii();
+    assert_eq!("t:1ms out🖰:move Left,2 t:1ms out🖰:move Left,2", result);
+}
