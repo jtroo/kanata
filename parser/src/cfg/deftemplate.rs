@@ -127,6 +127,11 @@ pub fn expand_templates(
                     Some(next) => {
                         match next.atom(None) {
                             Some(name_in_expand) => {
+                                #[cfg(feature = "lsp")]
+                                lsp_hints
+                                    .reference_locations
+                                    .template
+                                    .push(name_in_expand, next.span());
                                 match templates.iter().any(|existing_template| {
                                     existing_template.name == name_in_expand
                                 }) {
@@ -213,12 +218,13 @@ fn expand(exprs: &mut Vec<SExpr>, templates: &[Template], _lsp_hints: &mut LspHi
             match expr {
                 SExpr::Atom(_) => continue,
                 SExpr::List(l) => {
-                    if !matches!(
-                        l.t.first().and_then(|expr| expr.atom(None)),
-                        Some("template-expand") | Some("t!")
-                    ) {
-                        expand(&mut l.t, templates, _lsp_hints)?;
-                        continue;
+                    match l.t.first().and_then(|expr| expr.atom(None)) {
+                        Some("template-expand") | Some("t!") => {}
+                        Some("deftemplate") => continue,
+                        _ => {
+                            expand(&mut l.t, templates, _lsp_hints)?;
+                            continue;
+                        }
                     }
 
                     // found expand, now parse
