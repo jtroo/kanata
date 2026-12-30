@@ -5317,7 +5317,7 @@ Monitoring permission in System Settings > Privacy & Security.
 === danger-tcp-allow-keylogging
 
 With TCP enabled,
-clients can subscribe to events that contain your key outputs.
+clients can subscribe to events that reveal what you type.
 To ensure that users understand what they are opting into,
 this is disabled by default.
 Sending key events over TCP can be enabled
@@ -6339,14 +6339,26 @@ These are sent automatically when events occur:
 
 | `{"TapActivated":{"key":"a","reason":"same-hand-roll"}}`
 | Sent when a tap-hold key triggers its tap action. The `key` field is the physical key name.
+
+| `{"KeyInput":{"key":"a","action":"Press","t":125}}`
+| Sent for a key press, release or repeat received by the processing loop before remapping.
 |===
 
 By default, a client receives `LayerChange`, `ConfigFileReload` and `MessagePush`.
 A client can choose the notifications it receives with
 `{"Subscribe":["LayerChange","MessagePush"]}`.
 The list replaces the current selection; an empty list turns all of them off.
-Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated` and `TapActivated`.
-`HoldActivated` and `TapActivated` require <<danger-tcp-allow-keylogging>>.
+Valid options are `LayerChange`, `ConfigFileReload`, `MessagePush`, `HoldActivated`,
+`TapActivated` and `KeyInput`.
+`HoldActivated`, `TapActivated` and `KeyInput` require <<danger-tcp-allow-keylogging>>.
+
+To receive input events, send `{"Subscribe":["KeyInput"]}`. Include any other
+notifications the connection should continue receiving.
+`KeyInput` reports the original key name in lowercase, the action (`Press`,
+`Release` or `Repeat`) and monotonic milliseconds since Kanata started (`t`).
+Events follow Kanata's processing order. They exclude generated output and
+internal tap and wake-up events. Notifications may be dropped when the
+notification queue fills.
 
 The optional `reason` field explains which rule resolved a tap-hold key.
 For example, if a home row modifier activates unexpectedly, `opposite-hand`
@@ -6391,7 +6403,7 @@ These are sent in response to client queries:
 | Response to `RequestCurrentLayerInfo`. Contains the layer name and its full configuration text.
 
 | `{"HelloOk":{"version":"1.11.0","protocol":1,"capabilities":[...]}}`
-| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`.
+| Response to `Hello`. Contains server version, protocol version, and supported capabilities. Includes `hold-activated` and `tap-activated`. Includes `key-input` while <<danger-tcp-allow-keylogging>> is enabled.
 
 | `{"ReloadResult":{"ok":true}}`
 | Response to reload commands when `wait` was `true`. Indicates whether the config reload succeeded. If timed out, includes `timeout_ms`.
