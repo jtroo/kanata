@@ -73,7 +73,7 @@ pub(crate) fn parse_clipboard_save_set(
         .atom(s.vars())
         .ok_or_else(|| anyhow_expr!(&ac_params[1], "save content must be a string"))?;
     custom(
-        CustomAction::ClipboardSaveSet(id, s.a.sref_str(save_content.into())),
+        CustomAction::ClipboardSaveSet(id, s.a.sref_str(save_content.trim_atom_quotes().into())),
         &s.a,
     )
 }

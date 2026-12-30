@@ -2584,6 +2584,33 @@ fn inline_sym_prefix_unicode_parses() {
 }
 
 #[test]
+fn parse_clipboard_save_set_strips_quotes() {
+    let source = r##"
+(defvar txt "from a variable")
+(defsrc a b c)
+(deflayer base
+  (clipboard-save-set 0 "hello world")
+  (clipboard-save-set 0 r#"say "hi""#)
+  (clipboard-save-set 0 $txt)
+)
+"##;
+    let res = parse_cfg(source)
+        .map_err(|e| eprintln!("{:?}", miette::Error::from(e)))
+        .expect("parses");
+    let (klayers, _) = res.klayers.get();
+    for (key, text) in [
+        (OsCode::KEY_A, "hello world"),
+        (OsCode::KEY_B, "say \"hi\""),
+        (OsCode::KEY_C, "from a variable"),
+    ] {
+        assert_eq!(
+            klayers[0][0][key.as_u16() as usize],
+            Action::Custom(&CustomAction::ClipboardSaveSet(0, text))
+        );
+    }
+}
+
+#[test]
 fn parse_clipboard_actions() {
     let source = "
 (defsrc)
