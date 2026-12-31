@@ -186,6 +186,11 @@ impl<'a, T> ChordsV2<'a, T> {
         self.queue.push_back(item)
     }
 
+    /// Iterates over inputs that might still activate a chord.
+    pub(crate) fn iter_queue_chv2(&self) -> impl Iterator<Item = &Queued> + Clone {
+        self.queue.iter()
+    }
+
     pub fn chords(&self) -> &ChordsForKeys<'a, T> {
         &self.chords
     }

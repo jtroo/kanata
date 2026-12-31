@@ -2044,6 +2044,35 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
         }
     }
 
+    /// Iterates over historical inputs, most recent first,
+    /// skipping presses that are still queued.
+    /// An input is added to the history when its event arrives,
+    /// but a queued press has conceptually not happened yet.
+    fn iter_processed_inputs(&self) -> impl Iterator<Item = HistoricalEvent<KCoord>> + Clone + '_ {
+        self.historical_inputs
+            .iter_hevents()
+            .enumerate()
+            .filter(|(i, input)| {
+                let queued_presses = self
+                    .chords_v2
+                    .iter()
+                    .flat_map(|chv2| chv2.iter_queue_chv2())
+                    .chain(self.queue.iter())
+                    .filter(|qd| qd.event == Event::Press(input.event.0, input.event.1))
+                    .count();
+                // Inputs of the same key are processed in order,
+                // so the most recent ones are those that are still queued.
+                let more_recent_presses = self
+                    .historical_inputs
+                    .iter_hevents()
+                    .take(*i)
+                    .filter(|other| other.event == input.event)
+                    .count();
+                more_recent_presses >= queued_presses
+            })
+            .map(|(_, input)| input)
+    }
+
     /// Resolve coordinate to first non-Trans actions.
     /// Trans on base layer, resolves to key from defsrc.
     fn resolve_coord(
@@ -2613,7 +2642,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                     }
                 });
                 let historical_keys = self.historical_keys.iter_hevents();
-                let historical_coords = self.historical_inputs.iter_hevents();
+                let historical_coords = self.iter_processed_inputs();
                 let layers = self.trans_resolution_layer_order().into_iter();
                 let mut action_queue: ActionQueue<T> = Default::default();
                 if let Some(f) = sw.init_fn {
