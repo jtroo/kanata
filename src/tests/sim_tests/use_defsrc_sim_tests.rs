@@ -55,3 +55,34 @@ fn use_defsrc_deflayermap() {
     let result = simulate(CFG, "d:d d:a d:c d:e t:10").to_ascii();
     assert_eq!("t:1ms dn:Kb7 t:1ms dn:C t:1ms dn:X", result);
 }
+
+#[test]
+fn use_defsrc_in_chordsv2_does_nothing() {
+    let result = simulate(
+        "
+         (defcfg concurrent-tap-hold yes)
+         (defsrc a b)
+         (deflayer base a b)
+         (defchordsv2 (a b) use-defsrc 100 all-released ())
+        ",
+        "d:a d:b t:50 u:a u:b t:50 d:a t:200 u:a t:50",
+    )
+    .no_time()
+    .to_ascii();
+    assert_eq!("dn:A up:A", result);
+}
+
+#[test]
+fn use_defsrc_in_virtual_key_does_nothing() {
+    let result = simulate(
+        "
+         (defsrc a)
+         (defvirtualkeys v0 x v1 y v2 use-defsrc)
+         (deflayer base a)
+        ",
+        "vk:v2:tap t:50 d:a t:50 u:a t:50",
+    )
+    .no_time()
+    .to_ascii();
+    assert_eq!("dn:A up:A", result);
+}
