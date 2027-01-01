@@ -187,6 +187,41 @@ fn oneshot_pcancel_in_chord_applies_to_next_key() {
 }
 
 #[test]
+fn oneshot_multi_in_chord_applies_to_next_key() {
+    // Replicating the actions of a `multi` for the other coordinates of a
+    // chord must not count as a new press that ends the one-shot.
+    for (action, expected) in [
+        (
+            "(multi nop0 (one-shot-release 3000 lsft))",
+            "t:10ms dn:LShift t:260ms dn:D t:50ms up:D t:1ms up:LShift up:LShift",
+        ),
+        (
+            "(multi nop0 (one-shot-release-pcancel 3000 lsft))",
+            "t:10ms dn:LShift t:260ms dn:D t:50ms up:D t:1ms up:LShift up:LShift",
+        ),
+    ] {
+        let result = simulate(
+            cfg_oneshot_in_chord(action).as_str(),
+            "d:a t:10 d:s t:50 u:a t:10 u:s t:200 d:d t:50 u:d t:100",
+        )
+        .to_ascii();
+        assert_eq!(expected, result, "{action}");
+    }
+    // Re-pressing the pcancel chord still cancels the one-shot.
+    let result = simulate(
+        cfg_oneshot_in_chord("(multi nop0 (one-shot-release-pcancel 3000 lsft))").as_str(),
+        "d:a t:10 d:s t:50 u:a t:10 u:s t:200 \
+         d:a t:10 d:s t:50 u:a t:10 u:s t:200 \
+         d:d t:50 u:d t:100",
+    )
+    .to_ascii();
+    assert_eq!(
+        "t:10ms dn:LShift t:330ms up:LShift up:LShift t:200ms dn:D t:50ms up:D",
+        result
+    );
+}
+
+#[test]
 fn oneshot_pcancel_in_chord_ends_on_repress_of_chord() {
     for action in [
         "(one-shot-press-pcancel 3000 lsft)",
