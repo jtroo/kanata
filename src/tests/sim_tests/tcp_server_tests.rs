@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use kanata_tcp_protocol::{
-    CONFIG_FILE_RELOAD, ClientMessage, HOLD_ACTIVATED, KEY_INPUT, LAYER_CHANGE, LiveKeyAction,
-    MESSAGE_PUSH, ServerMessage, TAP_ACTIVATED,
+    CHORD_RESOLVED, CONFIG_FILE_RELOAD, ClientMessage, HOLD_ACTIVATED, KEY_INPUT, LAYER_CHANGE,
+    LiveKeyAction, MESSAGE_PUSH, ServerMessage, TAP_ACTIVATED, TAP_DANCE_RESOLVED,
 };
 
 use crate::{Kanata, TcpServer};
@@ -104,6 +104,79 @@ fn tap_hold_decisions_are_private_by_default() {
     }
     k.tick_ms(20, &tx).unwrap();
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn chord_and_tap_dance_resolutions_report_the_selected_action() {
+    use super::{KeyEvent, KeyValue, SimTransform, str_to_oscode};
+    use serde_json::json;
+
+    let _lk = crate::tests::cfg_parse_guard();
+    let cases = [
+        (
+            "(defsrc s d) (defchords group 200 (left right) esc)
+             (deflayer base (chord group left) (chord group right))",
+            "d:s d:d u:d u:s",
+            json!({"ChordResolved":{"keys":"d+s","action":"escape"}}),
+            "Escape",
+        ),
+        (
+            "(defsrc s d) (deflayer base s d)
+             (defchordsv2 (s d) esc 200 all-released ())",
+            "d:d d:s u:s u:d",
+            json!({"ChordResolved":{"keys":"d+s","action":"escape"}}),
+            "Escape",
+        ),
+        (
+            "(defsrc q) (deflayer base (tap-dance 200 (a tab)))",
+            "d:q u:q d:q u:q",
+            json!({"TapDanceResolved":{"key":"q","tap_count":2,"action":"tab"}}),
+            "Tab",
+        ),
+    ];
+
+    for (config, inputs, expected, output_key) in cases {
+        for (permission, enabled) in [("no", false), ("yes", true)] {
+            let config = format!(
+                "(defcfg concurrent-tap-hold yes danger-tcp-allow-keylogging {permission}) {config}"
+            );
+            let mut k = Kanata::new_from_str(&config, Default::default()).unwrap();
+            let (tx, rx) = std::sync::mpsc::sync_channel(4);
+            let tx = Some(tx);
+            for input in inputs.split_whitespace() {
+                let (direction, key) = input.split_once(':').unwrap();
+                let value = if direction == "d" {
+                    KeyValue::Press
+                } else {
+                    KeyValue::Release
+                };
+                k.handle_input_event(&KeyEvent::new(str_to_oscode(key).unwrap(), value))
+                    .unwrap();
+                k.tick_ms(10, &tx).unwrap();
+            }
+            k.tick_ms(210, &tx).unwrap();
+            let mut messages = rx.try_iter();
+            if enabled {
+                let mut actual = serde_json::to_value(messages.next().unwrap()).unwrap();
+                let fields = actual.as_object_mut().unwrap().values_mut().next().unwrap();
+                assert!(
+                    fields
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("t")
+                        .unwrap()
+                        .is_u64()
+                );
+                assert_eq!(actual, expected, "{config}");
+            }
+            assert!(messages.next().is_none(), "{config}");
+            let output = k.kbd_out.outputs.events.join("\n").to_ascii();
+            assert!(
+                output.contains(&format!("dn:{output_key}")),
+                "{config}: {output}"
+            );
+        }
+    }
 }
 
 fn notification_test_client() -> (
@@ -242,6 +315,7 @@ fn tcp_notifications_default_excludes_keylogging_events() {
     let (mut stream, mut reader, notification_tx, _wakeup_rx) = notification_test_client();
     sync_connection(&mut stream, &mut reader);
     send_key_input(&notification_tx);
+    send_resolution_notifications(&notification_tx);
     notification_tx
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
@@ -303,6 +377,7 @@ fn tcp_notifications_can_all_be_enabled() {
             .iter()
             .any(|cap| cap == "key-input")
     );
+    assert_resolution_capabilities(&mut stream, &mut reader, true);
     set_subscriptions(
         &mut stream,
         &mut reader,
@@ -311,6 +386,8 @@ fn tcp_notifications_can_all_be_enabled() {
             HOLD_ACTIVATED,
             TAP_ACTIVATED,
             KEY_INPUT,
+            CHORD_RESOLVED,
+            TAP_DANCE_RESOLVED,
             MESSAGE_PUSH,
             CONFIG_FILE_RELOAD,
         ],
@@ -331,6 +408,7 @@ fn tcp_notifications_can_all_be_enabled() {
         })
         .expect("send tap activation");
     send_key_input(&notification_tx);
+    send_resolution_notifications(&notification_tx);
     send_push_msg_and_reload(&notification_tx);
 
     for notification in [
@@ -338,6 +416,8 @@ fn tcp_notifications_can_all_be_enabled() {
         "HoldActivated",
         "TapActivated",
         KEY_INPUT,
+        CHORD_RESOLVED,
+        TAP_DANCE_RESOLVED,
         "MessagePush",
         "ConfigFileReload",
     ] {
@@ -372,7 +452,14 @@ fn tcp_notifications_denied_with_keylogging_disabled() {
             .iter()
             .any(|cap| cap == "key-input")
     );
-    let keylogging_opts = &[HOLD_ACTIVATED, TAP_ACTIVATED, KEY_INPUT];
+    assert_resolution_capabilities(&mut stream, &mut reader, false);
+    let keylogging_opts = &[
+        HOLD_ACTIVATED,
+        TAP_ACTIVATED,
+        KEY_INPUT,
+        CHORD_RESOLVED,
+        TAP_DANCE_RESOLVED,
+    ];
     for opt in keylogging_opts {
         let subscribe = ClientMessage::Subscribe(vec![opt.to_string()]);
         stream
@@ -455,6 +542,35 @@ fn hello_capabilities(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>)
         panic!("expected HelloOk, got {line}");
     };
     capabilities
+}
+
+fn assert_resolution_capabilities(
+    stream: &mut TcpStream,
+    reader: &mut BufReader<TcpStream>,
+    allowed: bool,
+) {
+    let capabilities = hello_capabilities(stream, reader);
+    for capability in ["chord-resolved", "tap-dance-resolved"] {
+        assert_eq!(capabilities.iter().any(|name| name == capability), allowed);
+    }
+}
+
+fn send_resolution_notifications(notification_tx: &SyncSender<ServerMessage>) {
+    notification_tx
+        .send(ServerMessage::ChordResolved {
+            keys: "d+s".into(),
+            action: "escape".into(),
+            t: 125,
+        })
+        .unwrap();
+    notification_tx
+        .send(ServerMessage::TapDanceResolved {
+            key: "q".into(),
+            tap_count: 2,
+            action: "tab".into(),
+            t: 240,
+        })
+        .unwrap();
 }
 
 fn send_push_msg_and_reload(notification_tx: &SyncSender<ServerMessage>) {

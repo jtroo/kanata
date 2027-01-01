@@ -190,34 +190,29 @@ impl<'a, T> ChordsV2<'a, T> {
         &self.chords
     }
 
-    pub(crate) fn get_action_chv2(&mut self) -> QueuedAction<'a, T> {
-        self.active_chords
+    pub(crate) fn get_action_chv2(
+        &mut self,
+        #[cfg(feature = "tap_hold_tracker")]
+        tracker: &mut crate::chord_tap_dance_tracker::ChordTapDanceTracker<'a, T>,
+    ) -> QueuedAction<'a, T> {
+        let chord = self
+            .active_chords
             .iter_mut()
-            .find_map(|ach| match ach.status {
-                Unread => {
-                    ach.status = Releasable;
-                    // Note on LayerStack being default (empty):
-                    // A chordv2 is not allowed to use transparency,
-                    // so it does not need to handle this case.
-                    Some(Some((
-                        (0, ach.coordinate),
-                        ach.delay,
-                        ach.action,
-                        Default::default(),
-                    )))
-                }
-                UnreadReleased => {
-                    ach.status = Released;
-                    Some(Some((
-                        (0, ach.coordinate),
-                        ach.delay,
-                        ach.action,
-                        Default::default(),
-                    )))
-                }
-                Releasable | Released => None,
-            })
-            .unwrap_or_default()
+            .find(|chord| matches!(chord.status, Unread | UnreadReleased))?;
+        chord.status = if chord.status == Unread {
+            Releasable
+        } else {
+            Released
+        };
+        #[cfg(feature = "tap_hold_tracker")]
+        tracker.record_chord(chord.participating_keys.iter().copied(), chord.action);
+        // A chordv2 cannot use transparency, so its layer stack stays empty.
+        Some((
+            (0, chord.coordinate),
+            chord.delay,
+            chord.action,
+            Default::default(),
+        ))
     }
 
     /// Update the times in the queue without activating any chords yet.
