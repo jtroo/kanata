@@ -1092,6 +1092,9 @@ pub struct OneShotState {
 
     /// Number of ticks to ignore press events for.
     pub ticks_to_ignore_events: u16,
+    /// Suppresses `OneShotHandlePressKey::Other` while replicating a chord's
+    /// actions onto its other coordinates.
+    pause_other_presses: bool,
 }
 
 /// Contains the state of roll keys.
@@ -1238,6 +1241,9 @@ impl OneShotState {
                 self.released_keys.retain(|coord| *coord != pressed_coord);
             }
             OneShotHandlePressKey::Other(pressed_coord) => {
+                if self.pause_other_presses {
+                    return oneshot_coords;
+                }
                 if matches!(
                     self.end_config,
                     OneShotEndConfig::EndOnFirstPress | OneShotEndConfig::EndOnFirstPressOrRepress
@@ -1390,6 +1396,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 pause_input_processing_delay: 0,
                 pause_input_processing_ticks: 0,
                 ticks_to_ignore_events: 0,
+                pause_other_presses: false,
             },
             roll: RollState::default(),
             keys_to_suppress_for_one_cycle: Vec::new(),
@@ -1533,6 +1540,12 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                 pq.retain(|other_coord| *other_coord != coord);
                 let mut custom_activation_count = 0;
                 self.contextual_execution.pause_historical_keys_updates = true;
+                // Replicating the chord's actions for the other coordinates must not
+                // register as new presses with one-shot (e.g. `nop0` in `(multi nop0
+                // (one-shot-release ...))` would otherwise end the one-shot on chord
+                // release). Keep `OneShotKey` handling active so `released_keys` is
+                // cleared when re-pressing a chord.
+                self.oneshot.pause_other_presses = true;
                 match tap {
                     Action::KeyCode(_)
                     | Action::MultipleKeyCodes(_)
@@ -1579,6 +1592,7 @@ impl<'a, const C: usize, const R: usize, T: 'a + Copy + std::fmt::Debug> Layout<
                     }
                     _ => {}
                 }
+                self.oneshot.pause_other_presses = false;
                 self.contextual_execution.pause_historical_keys_updates = false;
             }
 
