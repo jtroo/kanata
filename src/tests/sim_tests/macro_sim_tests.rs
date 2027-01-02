@@ -157,6 +157,25 @@ fn macro_press_only_release_only() {
 }
 
 #[test]
+fn macro_press_only_release_only_from_vars() {
+    let cfg = "\
+(defsrc)
+(defvar
+ key y
+ down-x d:x
+ up-x u:x
+ down-y d:$key
+ up-y (concat u: y)
+)
+(deflayermap base
+ a (macro $down-x 5 $down-y 5 $up-x 5 $up-y)
+)
+";
+    let result = simulate(cfg, "d:a t:100 u:a").to_ascii();
+    assert_eq!("t:1ms dn:X t:6ms dn:Y t:6ms up:X t:6ms up:Y", result);
+}
+
+#[test]
 fn macro_press_only_releases_when_expected() {
     let cfg = "\
 (defsrc)
@@ -175,4 +194,30 @@ fn macro_press_only_releases_when_expected() {
     assert_eq!("t:1ms dn:X t:6ms up:X", result);
     let result = simulate(cfg, "d:a t:5 u:a d:c u:c t:5").to_ascii();
     assert_eq!("t:1ms dn:X t:5ms up:X", result);
+}
+
+#[test]
+fn dynamic_macro_stop_with_nothing_recorded() {
+    let cfg = "\
+(defsrc a b)
+(defvirtualkeys
+ rec (dynamic-macro-record 1)
+ stop dynamic-macro-record-stop
+)
+(deflayer base (dynamic-macro-play 1) b)
+";
+    let result = simulate(
+        cfg,
+        "vk:rec:tap t:50 vk:stop:tap t:50 d:a t:50 u:a t:50 d:b t:50 u:b t:50",
+    )
+    .no_time()
+    .to_ascii();
+    assert_eq!("dn:B up:B", result);
+    let result = simulate(
+        cfg,
+        "vk:rec:tap t:50 vk:rec:tap t:50 d:a t:50 u:a t:50 d:b t:50 u:b t:50",
+    )
+    .no_time()
+    .to_ascii();
+    assert_eq!("dn:B up:B", result);
 }

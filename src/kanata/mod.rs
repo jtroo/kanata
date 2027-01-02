@@ -84,6 +84,8 @@ use kanata_parser::cfg::list_actions::*;
 use kanata_parser::cfg::*;
 use kanata_parser::custom_action::*;
 pub use kanata_parser::keys::*;
+#[cfg(feature = "tcp_server")]
+use kanata_tcp_protocol::LiveKeyAction;
 use kanata_tcp_protocol::ServerMessage;
 
 mod clipboard;
@@ -1030,6 +1032,28 @@ impl Kanata {
         }
 
         Ok(())
+    }
+
+    #[cfg(feature = "tcp_server")]
+    fn emit_key_input(&self, event: &KeyEvent, tx: &Option<Sender<ServerMessage>>) {
+        let Some(tx) = tx.as_ref().filter(|_| self.allows_keylogging()) else {
+            return;
+        };
+        let action = match event.value {
+            KeyValue::Press => LiveKeyAction::Press,
+            KeyValue::Release => LiveKeyAction::Release,
+            KeyValue::Repeat => LiveKeyAction::Repeat,
+            KeyValue::Tap | KeyValue::WakeUp => return,
+        };
+        if event.code == OsCode::KEY_RESERVED {
+            return;
+        }
+        // Notifications are best-effort and must not block input processing.
+        let _ = tx.try_send(ServerMessage::KeyInput {
+            key: event.code.to_string().to_ascii_lowercase(),
+            action,
+            t: self.start_time.elapsed().as_millis() as u64,
+        });
     }
 
     /// Update keyberon layout state for press/release, handle repeat separately
@@ -2605,17 +2629,9 @@ impl Kanata {
                             if !client.is_subscribed_to(&event) {
                                 continue;
                             }
-                            match client.stream.write_all(&notification) {
-                                Ok(_) => {
-                                    log::debug!("layer change notification sent");
-                                }
-                                Err(e) => {
-                                    log::warn!(
-                                        "removing tcp client where write failed: {id}, {e:?}"
-                                    );
-                                    // the client is no longer connected, let's remove them
-                                    stale_clients.push(id.clone());
-                                }
+                            if let Err(e) = client.stream.write_all(&notification) {
+                                log::warn!("removing tcp client where write failed: {id}, {e:?}");
+                                stale_clients.push(id.clone());
                             }
                         }
 
@@ -2750,6 +2766,8 @@ impl Kanata {
 
                             let mut event_error = None;
                             for ev in &events {
+                                #[cfg(feature = "tcp_server")]
+                                k.emit_key_input(ev, &tx);
                                 if let Err(e) = k.handle_input_event(ev) {
                                     event_error = Some(e);
                                     break;
@@ -2819,6 +2837,8 @@ impl Kanata {
 
                             let mut event_error = None;
                             for ev in &events {
+                                #[cfg(feature = "tcp_server")]
+                                k.emit_key_input(ev, &tx);
                                 if let Err(e) = k.handle_input_event(ev) {
                                     event_error = Some(e);
                                     break;
@@ -3609,6 +3629,43 @@ mod tcp_layer_change_tests {
             }
         }
         changes
+    }
+
+    #[test]
+    fn key_input_requires_permission_and_reports_original_keys() {
+        let _lk = crate::tests::cfg_parse_guard();
+        let (tx, rx) = sync_channel(8);
+        let tx = Some(tx);
+        let cfg = "(defsrc a) (deflayer base b)";
+        let disabled = Kanata::new_from_str(cfg, Default::default()).unwrap();
+        let enabled = Kanata::new_from_str(
+            &format!("(defcfg danger-tcp-allow-keylogging yes) {cfg}"),
+            Default::default(),
+        )
+        .unwrap();
+
+        disabled.emit_key_input(&KeyEvent::new(OsCode::KEY_A, KeyValue::Press), &tx);
+        enabled.emit_key_input(&KeyEvent::new(OsCode::KEY_RESERVED, KeyValue::Press), &tx);
+        for value in [KeyValue::Tap, KeyValue::WakeUp] {
+            enabled.emit_key_input(&KeyEvent::new(OsCode::KEY_A, value), &tx);
+        }
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        let mut last_time = 0;
+        for (value, expected_action) in [
+            (KeyValue::Press, LiveKeyAction::Press),
+            (KeyValue::Repeat, LiveKeyAction::Repeat),
+            (KeyValue::Release, LiveKeyAction::Release),
+        ] {
+            enabled.emit_key_input(&KeyEvent::new(OsCode::KEY_A, value), &tx);
+            let ServerMessage::KeyInput { key, action, t } = rx.try_recv().unwrap() else {
+                panic!("expected a KeyInput notification");
+            };
+            assert_eq!(key, "a");
+            assert_eq!(action, expected_action);
+            assert!(t >= last_time);
+            last_time = t;
+        }
     }
 
     #[test]

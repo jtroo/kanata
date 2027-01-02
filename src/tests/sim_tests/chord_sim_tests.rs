@@ -534,6 +534,48 @@ d:t u:t t:10
 }
 
 #[test]
+fn sim_chordsv1_in_tap_hold_activates_on_hold_timeout() {
+    let cfg = "
+        (defsrc a b)
+        (deflayer base
+          (tap-hold 200 200 a (chord g x))
+          (chord g y)
+        )
+        (defchords g 500
+          (x) x
+          (y) y
+          (x y) z
+        )
+        ";
+    let result = simulate(cfg, "d:a t:600 u:a t:100")
+        .no_time()
+        .no_releases()
+        .to_ascii();
+    assert_eq!("dn:X", result);
+    let result = simulate(cfg, "d:a t:300 d:b t:300 u:a u:b t:100")
+        .no_time()
+        .no_releases()
+        .to_ascii();
+    assert_eq!("dn:Z", result);
+}
+
+#[test]
+fn sim_chordsv1_in_tap_hold_timeout_action() {
+    let result = simulate(
+        "
+        (defsrc a)
+        (deflayer base (tap-hold-press-timeout 200 200 a b (chord g x)))
+        (defchords g 500 (x) x)
+        ",
+        "d:a t:600 u:a t:100",
+    )
+    .no_time()
+    .no_releases()
+    .to_ascii();
+    assert_eq!("dn:X", result);
+}
+
+#[test]
 fn prior_idle_chord_participants() {
     // Tests a past bug where chordv2->tap-hold singles would not be evaluated correctly for
     // tap-hold require-prior-idle.
@@ -609,4 +651,80 @@ fn sim_chord_min_idle_override_can_be_longer_than_global() {
     )
     .to_ascii();
     assert_eq!("t:1ms dn:X t:19ms up:X t:191ms dn:E t:9ms dn:R", result);
+}
+
+static CHORD_V1_KEYS_DIFFER_BY_LAYER_CFG: &str = "\
+(defcfg process-unmapped-keys yes)
+(defsrc a b c d)
+(deflayer base
+  (chord grp x) (chord grp y) (chord grp z) (layer-while-held other))
+(deflayer other
+  (chord grp y) (chord grp z) _ _)
+(defchords grp 100
+  (x) 1
+  (y) 2
+  (z) 3
+  (x y) 4
+  (y z) 5
+)
+";
+
+#[test]
+fn sim_chord_v1_uses_the_keys_of_its_own_layer() {
+    let on_base = simulate(CHORD_V1_KEYS_DIFFER_BY_LAYER_CFG, "d:a t:10 d:b t:200").to_ascii();
+    assert_eq!("t:10ms dn:Kb4", on_base);
+    let on_other = simulate(
+        CHORD_V1_KEYS_DIFFER_BY_LAYER_CFG,
+        "d:d t:50 d:a t:10 d:b t:200",
+    )
+    .to_ascii();
+    assert_eq!("t:60ms dn:Kb5", on_other);
+}
+
+#[test]
+fn sim_chord_v1_single_key_uses_the_key_of_its_own_layer() {
+    let result = simulate(
+        CHORD_V1_KEYS_DIFFER_BY_LAYER_CFG,
+        "d:d t:50 d:a t:10 u:a t:50",
+    )
+    .to_ascii();
+    assert_eq!("t:60ms dn:Kb2 t:6ms up:Kb2", result);
+}
+
+#[test]
+fn sim_chord_v1_combines_with_a_transparent_key() {
+    // `c` is transparent on the `other` layer, so it is still `z` from the base layer.
+    let result = simulate(
+        CHORD_V1_KEYS_DIFFER_BY_LAYER_CFG,
+        "d:d t:50 d:a t:10 d:c t:200",
+    )
+    .to_ascii();
+    assert_eq!("t:60ms dn:Kb5", result);
+}
+
+#[test]
+fn sim_chord_v1_layer_reusing_the_chord_keys_of_another_layer() {
+    let result = simulate(
+        "
+        (defcfg process-unmapped-keys yes)
+        (defsrc)
+        (deflayermap (main)
+          caps (tap-hold-press 0 180 caps (layer-while-held test)))
+        (deflayermap (test)
+          1 (chord cha n1)
+          3 (chord cha n3)
+          kp1 (chord cha kp1)
+          kp3 (chord cha kp3)
+          lctrl (layer-while-held test2))
+        (deflayermap (test2)
+          kp1 (chord cha n1)
+          kp3 (chord cha n3))
+        (defchords cha 65535
+          (n1 n3) 2
+          (kp1 kp3) 6)
+        ",
+        "d:caps d:lctl t:1000 d:kp1 d:kp3 t:1000",
+    )
+    .to_ascii();
+    assert_eq!("t:1001ms dn:Kb2", result);
 }

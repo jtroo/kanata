@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use kanata_tcp_protocol::{
-    CONFIG_FILE_RELOAD, ClientMessage, HOLD_ACTIVATED, LAYER_CHANGE, MESSAGE_PUSH, ServerMessage,
-    TAP_ACTIVATED,
+    CONFIG_FILE_RELOAD, ClientMessage, HOLD_ACTIVATED, KEY_INPUT, LAYER_CHANGE, LiveKeyAction,
+    MESSAGE_PUSH, ServerMessage, TAP_ACTIVATED,
 };
 
 use crate::{Kanata, TcpServer};
@@ -237,10 +237,11 @@ fn disconnected_clients_are_removed_from_connections() {
 }
 
 #[test]
-fn tcp_notifications_default_excludes_tap_hold_events() {
+fn tcp_notifications_default_excludes_keylogging_events() {
     let _lk = crate::tests::cfg_parse_guard();
     let (mut stream, mut reader, notification_tx, _wakeup_rx) = notification_test_client();
     sync_connection(&mut stream, &mut reader);
+    send_key_input(&notification_tx);
     notification_tx
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
@@ -270,7 +271,9 @@ fn tcp_notifications_default_excludes_tap_hold_events() {
 fn tcp_notifications_can_be_disabled() {
     let _lk = crate::tests::cfg_parse_guard();
     let (mut stream, mut reader, notification_tx, _wakeup_rx) = notification_test_client();
+    set_subscriptions(&mut stream, &mut reader, vec![KEY_INPUT]);
     set_subscriptions(&mut stream, &mut reader, vec![]);
+    send_key_input(&notification_tx);
     notification_tx
         .send(ServerMessage::LayerChange { new: "base".into() })
         .expect("send layer change");
@@ -295,6 +298,11 @@ fn tcp_notifications_can_be_disabled() {
 fn tcp_notifications_can_all_be_enabled() {
     let _lk = crate::tests::cfg_parse_guard();
     let (mut stream, mut reader, notification_tx, _wakeup_rx) = notification_test_client();
+    assert!(
+        hello_capabilities(&mut stream, &mut reader)
+            .iter()
+            .any(|cap| cap == "key-input")
+    );
     set_subscriptions(
         &mut stream,
         &mut reader,
@@ -302,6 +310,7 @@ fn tcp_notifications_can_all_be_enabled() {
             LAYER_CHANGE,
             HOLD_ACTIVATED,
             TAP_ACTIVATED,
+            KEY_INPUT,
             MESSAGE_PUSH,
             CONFIG_FILE_RELOAD,
         ],
@@ -321,12 +330,14 @@ fn tcp_notifications_can_all_be_enabled() {
             reason: Some("release-before-timeout".into()),
         })
         .expect("send tap activation");
+    send_key_input(&notification_tx);
     send_push_msg_and_reload(&notification_tx);
 
     for notification in [
         "LayerChange",
         "HoldActivated",
         "TapActivated",
+        KEY_INPUT,
         "MessagePush",
         "ConfigFileReload",
     ] {
@@ -335,6 +346,12 @@ fn tcp_notifications_can_all_be_enabled() {
         if matches!(notification, HOLD_ACTIVATED | TAP_ACTIVATED) {
             let json: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert!(json[notification]["reason"].is_string());
+        }
+        if notification == KEY_INPUT {
+            assert_eq!(
+                line.trim_end(),
+                r#"{"KeyInput":{"key":"a","action":"Press","t":125}}"#
+            );
         }
         assert!(
             line.contains(notification),
@@ -350,7 +367,12 @@ fn tcp_notifications_denied_with_keylogging_disabled() {
         "(defsrc a)
           (deflayer base a)",
     );
-    let keylogging_opts = &[HOLD_ACTIVATED, TAP_ACTIVATED];
+    assert!(
+        !hello_capabilities(&mut stream, &mut reader)
+            .iter()
+            .any(|cap| cap == "key-input")
+    );
+    let keylogging_opts = &[HOLD_ACTIVATED, TAP_ACTIVATED, KEY_INPUT];
     for opt in keylogging_opts {
         let subscribe = ClientMessage::Subscribe(vec![opt.to_string()]);
         stream
@@ -413,6 +435,26 @@ fn tcp_notifications_push_msg_and_reload_can_be_chosen_separately() {
         "unexpected notification: {line}"
     );
     assert_no_notification(&mut reader);
+}
+
+fn send_key_input(notification_tx: &SyncSender<ServerMessage>) {
+    notification_tx
+        .send(ServerMessage::KeyInput {
+            key: "a".into(),
+            action: LiveKeyAction::Press,
+            t: 125,
+        })
+        .expect("send key input");
+}
+
+fn hello_capabilities(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>) -> Vec<String> {
+    stream.write_all(b"{\"Hello\":{}}\n").expect("send hello");
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("hello response");
+    let ServerMessage::HelloOk { capabilities, .. } = serde_json::from_str(&line).unwrap() else {
+        panic!("expected HelloOk, got {line}");
+    };
+    capabilities
 }
 
 fn send_push_msg_and_reload(notification_tx: &SyncSender<ServerMessage>) {

@@ -135,12 +135,25 @@ pub(crate) fn resolve_chord_groups(layers: &mut IntermediateLayers, s: &ParserSt
     let mut chord_groups = s.chord_groups.values().cloned().collect::<Vec<_>>();
     chord_groups.sort_by_key(|group| group.id);
 
+    // For each layer, the range within each group's `coords` that was found on that layer.
+    let mut layer_coord_ranges = Vec::with_capacity(layers.len());
     for layer in layers.iter() {
+        let starts = chord_groups
+            .iter()
+            .map(|group| group.coords.len())
+            .collect::<Vec<_>>();
         for (i, row) in layer.iter().enumerate() {
             for (j, cell) in row.iter().enumerate() {
                 find_chords_coords(&mut chord_groups, (i as u8, j as u16), cell);
             }
         }
+        layer_coord_ranges.push(
+            starts
+                .into_iter()
+                .zip(&chord_groups)
+                .map(|(start, group)| start..group.coords.len())
+                .collect::<Vec<_>>(),
+        );
     }
 
     let chord_groups = chord_groups.into_iter().map(|group| {
@@ -163,7 +176,12 @@ pub(crate) fn resolve_chord_groups(layers: &mut IntermediateLayers, s: &ParserSt
         }))
     }).collect::<Result<Vec<_>>>()?;
 
-    for layer in layers.iter_mut() {
+    for (layer, coord_ranges) in layers.iter_mut().zip(layer_coord_ranges) {
+        let chord_groups = chord_groups
+            .iter()
+            .zip(coord_ranges)
+            .map(|(group, range)| prefer_layer_coords(group, range, s))
+            .collect::<Vec<_>>();
         for row in layer.iter_mut() {
             for cell in row.iter_mut() {
                 if let Some(action) = fill_chords(&chord_groups, cell, s) {
@@ -174,6 +192,31 @@ pub(crate) fn resolve_chord_groups(layers: &mut IntermediateLayers, s: &ParserSt
     }
 
     Ok(())
+}
+
+/// The same coordinate can be a different chord key on different layers, but looking up a
+/// coordinate in a group returns the first match. Return a group which has the coordinates of one
+/// layer, found at `range`, before those of the other layers. The coordinates of the other layers
+/// remain because they can be reached through transparent keys.
+fn prefer_layer_coords(
+    group: &'static ChordsGroup<'static, KanataCustom>,
+    range: std::ops::Range<usize>,
+    s: &ParserState,
+) -> &'static ChordsGroup<'static, KanataCustom> {
+    let (earlier, layer_and_later) = group.coords.split_at(range.start);
+    let (in_layer, later) = layer_and_later.split_at(range.len());
+    let is_shadowed = in_layer.iter().any(|(coord, keys)| {
+        earlier
+            .iter()
+            .any(|(other_coord, other_keys)| other_coord == coord && other_keys != keys)
+    });
+    if !is_shadowed {
+        return group;
+    }
+    s.a.sref(ChordsGroup {
+        coords: s.a.sref_vec([in_layer, earlier, later].concat()),
+        ..*group
+    })
 }
 
 pub(crate) fn find_chords_coords(
@@ -203,9 +246,15 @@ pub(crate) fn find_chords_coords(
         | Action::OneShotIgnoreEventsTicks(_)
         | Action::Roll(_)
         | Action::Custom(_) => {}
-        Action::HoldTap(HoldTapAction { tap, hold, .. }) => {
+        Action::HoldTap(HoldTapAction {
+            tap,
+            hold,
+            timeout_action,
+            ..
+        }) => {
             find_chords_coords(chord_groups, coord, tap);
             find_chords_coords(chord_groups, coord, hold);
+            find_chords_coords(chord_groups, coord, timeout_action);
         }
         Action::OneShot(OneShot { action: ac, .. }) => {
             find_chords_coords(chord_groups, coord, ac);
@@ -260,13 +309,22 @@ pub(crate) fn fill_chords(
         | Action::OneShotIgnoreEventsTicks(_)
         | Action::Roll(_)
         | Action::Custom(_) => None,
-        Action::HoldTap(&hta @ HoldTapAction { tap, hold, .. }) => {
+        Action::HoldTap(
+            &hta @ HoldTapAction {
+                tap,
+                hold,
+                timeout_action,
+                ..
+            },
+        ) => {
             let new_tap = fill_chords(chord_groups, &tap, s);
             let new_hold = fill_chords(chord_groups, &hold, s);
-            if new_tap.is_some() || new_hold.is_some() {
+            let new_timeout_action = fill_chords(chord_groups, &timeout_action, s);
+            if new_tap.is_some() || new_hold.is_some() || new_timeout_action.is_some() {
                 Some(Action::HoldTap(s.a.sref(HoldTapAction {
                     hold: new_hold.unwrap_or(hold),
                     tap: new_tap.unwrap_or(tap),
+                    timeout_action: new_timeout_action.unwrap_or(timeout_action),
                     ..hta
                 })))
             } else {
