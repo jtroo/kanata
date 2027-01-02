@@ -117,7 +117,7 @@ pub(crate) fn parse_macro_record_stop_truncate(
     custom(CustomAction::DynamicMacroRecordStop(num_to_truncate), &s.a)
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum MacroNumberParseMode {
     Delay,
     Action,
@@ -243,7 +243,8 @@ pub(crate) fn parse_macro_item_impl<'a>(
                 while !submacro_remainder.is_empty() {
                     let mut events;
                     (events, submacro_remainder) =
-                        parse_macro_item(submacro_remainder, s).map_err(|_e| e.clone())?;
+                        parse_macro_item_impl(submacro_remainder, s, num_parse_mode)
+                            .map_err(|_e| e.clone())?;
                     all_events.append(&mut events);
                 }
                 return Ok((all_events, &acs[1..]));
@@ -292,7 +293,8 @@ pub(crate) fn parse_macro_item_impl<'a>(
             let mut submacro_remainder = submacro;
             let mut events;
             while !submacro_remainder.is_empty() {
-                (events, submacro_remainder) = parse_macro_item(submacro_remainder, s)?;
+                (events, submacro_remainder) =
+                    parse_macro_item_impl(submacro_remainder, s, num_parse_mode)?;
                 all_events.append(&mut events);
             }
 
