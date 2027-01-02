@@ -21,6 +21,39 @@ fn special_nop_keys() {
 }
 
 #[test]
+fn number_keys_in_lists() {
+    for seq in ["S-(9 9)", "S-(9 (9))"] {
+        let result = simulate(
+            format!(
+                "(defsrc 0)
+                 (deflayer base sldr)
+                 (defvirtualkeys s1 z)
+                 (defseq s1 ({seq}))"
+            )
+            .as_str(),
+            "d:0 u:0 d:lsft t:50 d:9 u:9 t:50 d:9 u:9 t:50 u:lsft t:500",
+        )
+        .no_time()
+        .to_ascii();
+        assert_eq!("up:Kb9 up:LShift up:Kb9 dn:Z up:Z", result, "{seq}");
+    }
+}
+
+#[test]
+fn overlapping_number_keys() {
+    let result = simulate(
+        "(defsrc 0)
+         (deflayer base sldr)
+         (defvirtualkeys s1 z)
+         (defseq s1 (O-(1 2)))",
+        "d:0 u:0 t:50 d:2 d:1 t:50 u:1 u:2 t:500",
+    )
+    .no_time()
+    .to_ascii();
+    assert_eq!("up:Kb2 up:Kb1 dn:Z up:Z", result);
+}
+
+#[test]
 fn chorded_keys_visible_backspaced() {
     let result = simulate(
         "(defcfg sequence-input-mode visible-backspaced)
