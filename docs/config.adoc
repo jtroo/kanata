@@ -4212,7 +4212,9 @@ The `+defchordsv2+` feature is configured as shown below:
 )
 ----
 
-The configuration is made up of 5-tuples of:
+The configuration is made up of 5-tuples,
+each optionally followed by a `(min-idle <ms>)` option.
+The items of the tuple are:
 
 [cols="1,3"]
 |===
@@ -4250,6 +4252,33 @@ a timeout begins with duration configured by
 `chords-v2-min-idle` (unit: milliseconds).
 Until this timeout expires, all inputs will immediately skip
 chords processing and be processed by the active layer.
+
+This duration can be overridden for an individual chord
+by adding `(min-idle <ms>)` after its `$disabled-layers`.
+The minimum value is `5`,
+which in practice means that the chord does not wait.
+Chords without this option use `chords-v2-min-idle`.
+This is useful for chords with keys that are never typed in quick succession,
+because these are unlikely to activate by accident.
+With a value lower than `chords-v2-min-idle`,
+a participating key that is typed quickly after other keys
+may be delayed by up to the chord's `$timeout`,
+because it can now be the start of the chord.
+
+.Example:
+[source]
+----
+(defcfg
+  concurrent-tap-hold yes
+  chords-v2-min-idle 200
+)
+(defchordsv2
+  ;; Activates only after 200ms without a non-chord activation.
+  (a s) esc 50 all-released ()
+  ;; Can activate even while typing quickly.
+  (w c) ret 50 all-released () (min-idle 5)
+)
+----
 
 IMPORTANT: When opting into input chords v2,
 you must enable `concurrent-tap-hold`.
@@ -5078,6 +5107,7 @@ This configuration affects the timer during which chords processing is disabled.
 NOTE: For more info, see <<input-chords-v2>>.
 
 The default (and minimum) value is `5` and the unit is milliseconds.
+Individual chords can override this value with the `(min-idle <ms>)` option.
 
 .Example:
 [source]
